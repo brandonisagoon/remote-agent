@@ -117,6 +117,13 @@ export const RepoConfigSchema = z.object({
   baseBranch: z.string().min(1).default("main"),
   preparation: z.enum(["command", "agent"]).default("command"),
   bootstrapCommand: CommandSchema.default(["bash", "scripts/bootstrap.sh"]),
+  /** Creates and sets up the worktree instead of the server's own `git
+      worktree add` and bootstrap. Run from the checkout root with the branch
+      and base appended; writes the new path to $WORKTREE_RESULT_FILE. */
+  worktreeCommand: CommandSchema.optional(),
+  /** Paths worktreeCommand returns must be inside this folder. `~` works;
+      relative paths resolve from the checkout root. */
+  worktreeCommandRoot: z.string().min(1).optional(),
   /** Where the skill-composer inputs live, relative to root. */
   skillsRoot: RepositoryRelativePathSchema.default("agent-skills"),
   /** Branch naming policy keyed by portable identifiers only — committed
@@ -145,6 +152,9 @@ export const RepoConfigSchema = z.object({
     })
     .default({ labels: {} }),
 }).superRefine((settings, context) => {
+  if (Boolean(settings.worktreeCommand) !== Boolean(settings.worktreeCommandRoot)) {
+    context.addIssue({ code: "custom", path: ["worktreeCommandRoot"], message: "worktreeCommand and worktreeCommandRoot must be set together" });
+  }
   for (const [workflowId, workflow] of Object.entries(settings.workflows)) {
     const conversation = workflow.on.startsWith("comment.");
     const valid = conversation
@@ -390,6 +400,8 @@ export interface RepositoryConfig {
   baseBranch?: string;
   preparation?: "command" | "agent";
   bootstrapCommand: string[];
+  worktreeCommand?: string[];
+  worktreeCommandRoot?: string;
   skillsRoot: string;
   /** Worktree directory template per connection id; "*" is the default. */
   worktreeNaming: Record<string, string>;
@@ -583,6 +595,9 @@ export function readConfig(filePath: string = configFilePath(), options: ReadCon
         baseBranch: settings.baseBranch,
         preparation: settings.preparation,
         bootstrapCommand: [...settings.bootstrapCommand],
+        ...(settings.worktreeCommand && settings.worktreeCommandRoot
+          ? { worktreeCommand: [...settings.worktreeCommand], worktreeCommandRoot: absolute(settings.worktreeCommandRoot, root) }
+          : {}),
         labels: Object.fromEntries(
           Object.entries(settings.labels).map(([key, group]) => [
             key,
@@ -787,7 +802,7 @@ export function resolveRepositoryForCwd(
 ): RepositoryConfig {
   const absoluteCwd = path.resolve(cwd);
   const candidates = Object.values(config.repositories).flatMap((repository) => {
-    const roots = [repository.root, repository.worktreeRoot]
+    const roots = [repository.root, repository.worktreeRoot, ...(repository.worktreeCommandRoot ? [repository.worktreeCommandRoot] : [])]
       .filter((root) => pathContains(root, absoluteCwd))
       .sort((a, b) => b.length - a.length);
     return roots[0] ? [{ repository, matchLength: roots[0].length }] : [];

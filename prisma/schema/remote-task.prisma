@@ -10,6 +10,8 @@ model RemoteTask {
   branchName         String
   baseCommit         String?
   worktreePath       String?  @unique
+  /// The repository's worktreeCommand owns this worktree; never remove it with Git.
+  worktreeFromCommand Boolean @default(false)
   toolingRoot        String
   toolingRevision    String
   pinnedToolingRoot  String?

@@ -4,6 +4,12 @@
     "bash",
     "scripts/bootstrap.sh"
   ],
+  "worktreeCommand": [
+    "bun",
+    "scripts/worktree.ts",
+    "new"
+  ],
+  "worktreeCommandRoot": "~/.worktrees/example",
   "skillsRoot": "agent-skills",
   "branchNaming": {
     "*": "{branch}"

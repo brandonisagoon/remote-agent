@@ -34,6 +34,30 @@ expectation is that workflow skill composition execs the worktree's own
 `node_modules/.bin/skill-composer`, so a repo using workflows must end up
 with its dependencies installed.
 
+### Creating worktrees with the repository's own command
+
+A repository whose environments need more than one `git worktree add` can set
+both of these in `.remote-agent.config.json`:
+
+```json
+{
+  "worktreeCommand": ["bun", "scripts/cli.ts", "worktree", "new"],
+  "worktreeCommandRoot": "~/.worktrees/my-repository"
+}
+```
+
+The server runs the command from the checkout root, without a shell, as
+`<command> <branch> <baseBranch>`, and allows 15 minutes. It does its own setup,
+so `bootstrapCommand` is skipped. It must write the absolute worktree path to
+`$WORKTREE_RESULT_FILE`. The launch fails unless that path is inside
+`worktreeCommandRoot`, on the requested branch, and either shares the
+checkout's Git directory or has the same `origin` URL. The base is passed as
+configured, not as a pinned commit.
+
+A task records its verified path and reuses it on retry. A failed command keeps
+its last lines on the task and leaves its folder; the retry runs the command
+again.
+
 ## Service-owned contract
 
 Remote Agent owns:

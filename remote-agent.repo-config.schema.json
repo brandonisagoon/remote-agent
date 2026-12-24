@@ -30,6 +30,18 @@
         "minLength": 1
       }
     },
+    "worktreeCommand": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "worktreeCommandRoot": {
+      "type": "string",
+      "minLength": 1
+    },
     "skillsRoot": {
       "default": "agent-skills",
       "type": "string",

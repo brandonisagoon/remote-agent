@@ -55,7 +55,7 @@ export async function startMultiServerBridge(
         const socket = sockets[index]!;
         endpoints.push({
           name: config.configFile,
-          roots: Object.values(config.repositories).flatMap((repo) => [repo.root, repo.worktreeRoot]),
+          roots: Object.values(config.repositories).flatMap((repo) => [repo.root, repo.worktreeRoot, ...(repo.worktreeCommandRoot ? [repo.worktreeCommandRoot] : [])]),
           connection: new acp.ClientSideConnection(() => forwardClient(client), acp.ndJsonStream(
             Writable.toWeb(socket),
             Readable.toWeb(socket) as unknown as ReadableStream<Uint8Array>,
