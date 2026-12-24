@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 
+import { FIRST_AGENT_HOST } from "../../lib/agent-host.ts";
 import { findExecutable } from "../paths.ts";
 import { launchdSupervisor } from "./launchd.ts";
 import type { ServiceDefinition, Supervisor } from "./types.ts";
@@ -16,8 +17,8 @@ export function serviceLabel(serviceName: string): string {
   return `dev.${serviceName}.service`;
 }
 
-export function agentHostLabel(serviceName: string): string {
-  return `dev.${serviceName}.host`;
+export function agentHostLabel(serviceName: string, id: string): string {
+  return `dev.${serviceName}.host${id === FIRST_AGENT_HOST ? "" : `.${id}`}`;
 }
 
 /** The server's registration: bun running server.ts out of the deployment
@@ -31,8 +32,9 @@ export function serverDefinition(input: {
   return bunDefinition({ ...input, label: serviceLabel(input.serviceName), command: [path.join("apps", "server", "server.ts")] });
 }
 
-/** The agent host's registration. Agents get the same environment from it as from the server. */
+/** An agent host's registration. Agents get the same environment from it as from the server. */
 export function agentHostDefinition(input: {
+  id: string;
   serviceName: string;
   appRoot: string;
   configFile: string;
@@ -43,7 +45,7 @@ export function agentHostDefinition(input: {
 }): ServiceDefinition {
   return bunDefinition({
     ...input,
-    label: agentHostLabel(input.serviceName),
+    label: agentHostLabel(input.serviceName, input.id),
     command: [path.join("apps", "host", "main.ts"), "--folder", input.folder, "--acpx-state", input.acpxStateDir, "--install-root", input.installRoot],
   });
 }

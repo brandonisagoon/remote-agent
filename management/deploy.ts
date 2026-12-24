@@ -3,7 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { configFilePath, readConfig, type ServerConfig } from "../lib/config.ts";
-import { syncAgentHost } from "./agent-host.ts";
+import { assertAgentHostCompatibility, prepareAgentHost, syncAgentHost } from "./agent-host.ts";
+import { greetAgentHost } from "../lib/agent-host.ts";
 import { findExecutable, installLayout, type InstallLayout } from "./paths.ts";
 import { pauseServer, resumeServer } from "./pause.ts";
 import { runOrThrow } from "./run.ts";
@@ -29,7 +30,7 @@ async function runSqliteHelper(context: DeployContext, args: string[]): Promise<
 const LOCK_STALE_MS = 30 * 60_000;
 /** Files that affect the standalone service; other diffs fast-forward
     without a rebuild. */
-const RELEVANT_CHANGE = /^(apps\/|lib\/|management\/|types\/|prisma\/|bin\/|scripts\/|package\.json$|bun\.lock$|tsconfig.*\.json$|prisma\.config\.ts$)/m;
+const RELEVANT_CHANGE = /^(apps\/|lib\/|management\/|types\/|patches\/|prisma\/|bin\/|scripts\/|package\.json$|bun\.lock$|tsconfig.*\.json$|prisma\.config\.ts$)/m;
 
 export type DeployOutcome = "deployed" | "up-to-date" | "skipped" | "already-running" | "failed";
 
@@ -59,11 +60,12 @@ export interface DeployEffects {
   settle: () => Promise<void>;
   pause: typeof pauseServer;
   resume: typeof resumeServer;
+  greet: typeof greetAgentHost;
 }
 const deployEffects: DeployEffects = {
   run: runOrThrow, sync: syncTree, supervisor, health: waitForHealth,
   settle: () => new Promise(resolve => setTimeout(resolve, 2_000)),
-  pause: pauseServer, resume: resumeServer,
+  pause: pauseServer, resume: resumeServer, greet: greetAgentHost,
 };
 
 export async function deploy(options: { force?: boolean } = {}): Promise<DeployOutcome> {
@@ -151,6 +153,7 @@ export async function deployLocked(context: DeployContext, force: boolean): Prom
   // Refuse an incompatible candidate before any reset, copy, service stop or
   // rollback attempt. A failed preflight leaves the running service alone.
   await assertToolingServerCompatibility({ databaseUrl: context.config.databaseUrl, repository: layout.repo, revision: target });
+  await assertAgentHostCompatibility(context.config, { repository: layout.repo, revision: target });
 
   if (!force && previous !== target) {
     const changed = await context.effects.run("git", ["-C", layout.repo, "diff", "--name-only", previous, target]);
@@ -220,6 +223,7 @@ async function tryBuild(context: DeployContext, commit: string): Promise<boolean
     await context.effects.run(bun, ["install", "--silent"], { cwd: layout.app, env });
     await context.effects.run(bun, ["x", "prisma", "generate"], { cwd: layout.app, env });
     await context.effects.run(bun, ["x", "tsc", "--noEmit", "-p", "tsconfig.deploy.json"], { cwd: layout.app, env });
+    await prepareAgentHost(context.config, bun, context.effects);
     return true;
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));

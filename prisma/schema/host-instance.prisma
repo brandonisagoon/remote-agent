@@ -1,0 +1,12 @@
+/// An agent host process. The files under `hosts/` decide what exists; the server copies that here when it starts.
+model HostInstance {
+  /// Short, because it's part of the socket's path.
+  id        String   @id
+  /// A hash of the code it runs.
+  version   String
+  /// Has its socket, its database and its copy of the app.
+  folder    String
+  /// `active` gets all new work. `draining` finishes its turns and is then removed.
+  state     String
+  createdAt DateTime @default(now())
+}

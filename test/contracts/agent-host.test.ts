@@ -48,6 +48,7 @@ function overJson(host: AgentHost, crossed: Set<string>): AgentHost {
   };
   return new Proxy(host, { get: (target, name: keyof AgentHost) => {
     if (name === "subscribe") return (listener: Parameters<AgentHost["subscribe"]>[0]) => target.subscribe((event) => listener(cross(event.kind, event)));
+    if (!(name in target)) return undefined;
     return async (request: { requestId: string }) => {
       expect(request.requestId).toBeString();
       return cross(name, await (target[name] as (request: unknown) => Promise<unknown>)(cross(name, request)));

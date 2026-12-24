@@ -38,13 +38,13 @@ import type {
   StartSessionRequest,
   StartTurnRequest,
 } from "../../types/runtime/agent-host.ts";
-import { agentHostFolder, agentProcessesFile } from "../../lib/agent-host.ts";
-import { AgentProcesses } from "./agent-processes.ts";
+import { agentHostFolder, FIRST_AGENT_HOST } from "../../lib/agent-host.ts";
 import { readClosedSessionMessages } from "./closed-history.ts";
+import { SessionOwners } from "./session-owners.ts";
 
 /** Sessions run unattended, so a permission request nobody answers is approved. */
 const PERMISSION_WAIT_MS = 60_000;
-/** How long an agent waits for the last host's to be gone before it starts. */
+/** How long an agent waits for the session's last one to be gone before it starts. */
 const EARLIER_AGENT_MS = 30_000;
 
 type Answer = AnswerQuestionRequest["answer"];
@@ -126,13 +126,14 @@ export class AcpxAgentHost implements AgentHost {
   private readonly runningSessions = new Map<string, string>();
   private readonly questions = new Map<string, (answer: Answer) => void>();
   private readonly listeners = new Set<(event: AgentHostEvent) => void>();
-  private readonly processes: AgentProcesses;
-  /** The first process of each running agent, by acpx record ID. */
+  private readonly owners: SessionOwners;
+  private readonly starting = new Map<string, Promise<unknown>>();
+  /** The first process of each running agent, by session ID. */
   private readonly firstProcesses = new Map<string, number>();
 
-  constructor(private readonly options: { stateDir: string; installRoot: string }) {
+  constructor(private readonly options: { stateDir: string; installRoot: string; sharesSessions?: boolean }) {
     this.store = createRuntimeStore({ stateDir: options.stateDir });
-    this.processes = new AgentProcesses(agentProcessesFile(agentHostFolder(options.installRoot)));
+    this.owners = new SessionOwners(options.stateDir, { reads: !options.sharesSessions, oldHostFolder: agentHostFolder(options.installRoot, FIRST_AGENT_HOST) });
   }
 
   /** For the next host, which can't find what this one leaves behind if it's killed. */
@@ -141,13 +142,13 @@ export class AcpxAgentHost implements AgentHost {
     for (const sessionId of this.runningSessions.values()) {
       const recordId = this.handles.get(sessionId)?.acpxRecordId;
       if (!recordId) continue;
-      const known = this.firstProcesses.get(recordId);
+      const known = this.firstProcesses.get(sessionId);
       const first = known && isAlive(known) ? known : (await this.store.load(recordId))?.pid;
       if (!first) continue;
-      this.firstProcesses.set(recordId, first);
-      agents.set(recordId, first);
+      this.firstProcesses.set(sessionId, first);
+      agents.set(sessionId, first);
     }
-    if (agents.size) await this.processes.save(agents);
+    if (agents.size) await this.owners.save(agents);
   }
 
   subscribe(listener: (event: AgentHostEvent) => void): () => void {
@@ -224,7 +225,21 @@ export class AcpxAgentHost implements AgentHost {
     this.questions.get(questionId)?.(answer);
   }
 
-  async startSession(request: StartSessionRequest): Promise<HostSession> {
+  /** Only once no other host has the session. */
+  private start<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+    const start = this.untilStopped(EARLIER_AGENT_MS, () => this.owners.claim(sessionId)).then(run).catch((error) => {
+      if (!this.handles.has(sessionId)) this.owners.release(sessionId);
+      throw error;
+    }).finally(() => { if (this.starting.get(sessionId) === start) this.starting.delete(sessionId); });
+    this.starting.set(sessionId, start);
+    return start;
+  }
+
+  startSession(request: StartSessionRequest): Promise<HostSession> {
+    return this.start(request.sessionId, () => this.startAgent(request));
+  }
+
+  private async startAgent(request: StartSessionRequest): Promise<HostSession> {
     const provider = this.runtimeFor(request.sessionId, request);
     const handle = await provider.ensureSession({
       sessionKey: request.sessionId,
@@ -247,8 +262,11 @@ export class AcpxAgentHost implements AgentHost {
     }
     const existing = this.handles.get(sessionId);
     if (existing) return { ...handleIdentity(existing), started: false };
-    // acpx names the record after the session.
-    await this.untilStopped(EARLIER_AGENT_MS, () => this.processes.assertEarlierStopped(sessionId));
+    return this.start(sessionId, () => this.resumeAgent(request));
+  }
+
+  private async resumeAgent(request: ResumeSessionRequest): Promise<HostAgentIdentity & { started: boolean }> {
+    const { sessionId, cwd, executionCwd } = request;
     const provider = this.runtimeFor(sessionId, request);
     const handle = await provider.ensureSession({
       sessionKey: sessionId,
@@ -276,9 +294,12 @@ export class AcpxAgentHost implements AgentHost {
   }
 
   async closeSession({ sessionId, reason, keepConversation }: CloseSessionRequest): Promise<{ closed: boolean }> {
+    // A server that just died may have asked for it.
+    if (this.options.sharesSessions) await this.starting.get(sessionId)?.catch(() => undefined);
     if (!this.handles.has(sessionId)) return { closed: false };
     const { provider, handle } = this.owned(sessionId);
     await provider.close({ handle, reason, ...(keepConversation ? { discardPersistentState: false } : {}) });
+    this.owners.release(sessionId);
     return { closed: true };
   }
 
@@ -369,13 +390,13 @@ export class AcpxAgentHost implements AgentHost {
   }
 
   async ownedSessions({ sessionIds }: OwnedSessionsRequest): Promise<OwnedSession[]> {
-    const ids = sessionIds ?? [...new Set([...this.handles.keys(), ...this.runtimes.keys(), ...this.executionDirectories.keys()])];
+    const ids = sessionIds ?? [...new Set([...this.handles.keys(), ...this.starting.keys(), ...this.runtimes.keys(), ...this.executionDirectories.keys()])];
     return ids.map((sessionId) => {
       const handle = this.handles.get(sessionId);
       return {
         sessionId,
         agent: handle ? handleIdentity(handle) : null,
-        connection: this.runtimes.has(sessionId),
+        connection: this.runtimes.has(sessionId) || this.starting.has(sessionId),
         executionDirectory: this.executionDirectories.has(sessionId),
       };
     }).filter(({ agent, connection, executionDirectory }) => agent || connection || executionDirectory);
@@ -402,7 +423,8 @@ export class AcpxAgentHost implements AgentHost {
   async assertStopped({ process, activeSince, waitMs = 0 }: AssertStoppedRequest): Promise<void> {
     await this.untilStopped(waitMs, async () => {
       assertProviderStopped(process, activeSince);
-      await this.processes.assertEarlierStopped(process.acpxRecordId);
+      // acpx names the record after the session.
+      await this.owners.assertFree(process.acpxRecordId);
     });
   }
 

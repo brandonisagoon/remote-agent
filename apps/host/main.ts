@@ -20,12 +20,12 @@ if (!folder || !stateDir || !installRoot) throw new Error("--folder, --acpx-stat
 
 mkdirSync(folder, { recursive: true });
 chmodSync(folder, 0o700);
-const lock = acquireProcessLock(processLockPath("host", [path.resolve(stateDir)]), `the agents in ${stateDir}`);
+const lock = acquireProcessLock(processLockPath("host", [path.resolve(folder)]), folder);
 const store = new HostStore(agentHostStore(folder));
 store.interruptRunningTurns();
 store.prune();
 setInterval(() => store.prune(), PRUNE_MS);
-const host = new AcpxAgentHost({ stateDir, installRoot });
+const host = new AcpxAgentHost({ stateDir, installRoot, sharesSessions: true });
 void (async () => {
   while (true) {
     await host.saveProcesses().catch((error) => console.error("Couldn't save which processes the agents run:", error));

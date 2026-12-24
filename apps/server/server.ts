@@ -1,11 +1,13 @@
 import { startComputeCollection } from "./services/tasks/compute-worker.ts";
 import { createApp } from "./app.ts";
-import { agentHostFolder, agentHostIsRunning } from "../../lib/agent-host.ts";
+import { rmSync } from "node:fs";
+import path from "node:path";
+import { agentHostFolder, agentHostIds, agentHostIsRunning } from "../../lib/agent-host.ts";
 import { configFilePath, readConfig, readConfigDatabaseUrl, readServiceFile } from "../../lib/config.ts";
 import { assertBootToolingPolicy, bootToolingSelections } from "./services/tasks/tooling-releases.ts";
 import { applyPragmas, createPrismaClient } from "./prisma.ts";
 import { createAcpxSessionRuntime } from "./transports/acpx/index.ts";
-import { AgentHostClient } from "./transports/agent-host/client.ts";
+import { AgentHosts } from "./transports/agent-host/hosts.ts";
 import { startAcpIpcServer } from "./acp/ipc-server.ts";
 import { acquireRuntimeOwnership } from "./services/sessions/runtime-owner.ts";
 import { recoverInterruptedCallbacks } from "./services/tasks/tooling-callback-recovery.ts";
@@ -34,10 +36,13 @@ const runtimeOwnership = acquireRuntimeOwnership(config);
 // process provably exited; everything else stays blocked with a diagnosis.
 const callbackRecovery = await recoverInterruptedCallbacks({ prisma }).catch(error => ({ repaired: [], blocked: [{ operationId: "*", reason: error instanceof Error ? error.message : String(error) }] }));
 if (callbackRecovery.repaired.length || callbackRecovery.blocked.length) console.warn(`Tooling callback recovery: ${JSON.stringify(callbackRecovery)}`);
-const hostFolder = agentHostFolder(config.installRoot);
-if (!config.agentHost && await agentHostIsRunning(hostFolder)) throw new Error(`An agent host is still running in ${hostFolder}. Stop it before this server runs agents itself`);
-if (!config.agentHost) await takeOverFromHost(prisma, hostFolder);
-const agentHost = config.agentHost ? await AgentHostClient.connect(hostFolder) : undefined;
+if (!config.agentHost) for (const id of agentHostIds(config.installRoot)) {
+  const folder = agentHostFolder(config.installRoot, id);
+  if (await agentHostIsRunning(folder)) throw new Error(`An agent host is still running in ${folder}. Stop it before this server runs agents itself`);
+  await takeOverFromHost(prisma, folder);
+}
+if (!config.agentHost) rmSync(path.join(config.installRoot, "hosts"), { recursive: true, force: true });
+const agentHost = config.agentHost ? await AgentHosts.connect(prisma, config) : undefined;
 await recoverCrashedTurns(prisma, agentHost?.openTurns.map(({ turnId }) => turnId));
 const agentRuntime = createAcpxSessionRuntime(prisma, config, {
   onPermissionRequest: createPlanCaptureInterceptor({ prisma, config }),

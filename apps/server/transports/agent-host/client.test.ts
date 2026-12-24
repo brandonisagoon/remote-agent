@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { AgentHostUnavailable, agentHostSocket, HOST_PROTOCOL, readMessages, writeMessage, type ToHost, type ToServer } from "../../../../lib/agent-host.ts";
+import { AgentHostUnavailable, agentHostSocket, readMessages, writeMessage, type ToHost, type ToServer } from "../../../../lib/agent-host.ts";
 import { AgentHostClient } from "./client.ts";
 
 let folder: string;
@@ -33,7 +33,7 @@ async function host(answer: (message: ToHost) => ToServer | undefined) {
   cleanups.push(stop);
   return stop;
 }
-const hello: ToServer = { type: "hello", protocol: HOST_PROTOCOL, hostId: "one", openTurns: [] };
+const hello: ToServer = { type: "hello", protocol: 1, hostId: "one", openTurns: [] };
 const refused: ToServer = { type: "refused", message: "The agent host speaks version 9, not 1" };
 
 test("a server that finds no host gives up with a clear error", async () => {
@@ -66,4 +66,21 @@ test("while the host is away, reads and cancels fail and the rest waits for it",
   });
   await start;
   expect(asked).toEqual(["startTurn"]);
+});
+
+test("a host that dies just before a request is sent is noticed", async () => {
+  const answerHello = `require("node:net").createServer((socket) => socket.on("data", () => socket.write(${JSON.stringify(writeMessage(hello))}))).listen(${JSON.stringify(agentHostSocket(folder))}, () => console.log("ready"))`;
+  const dying = Bun.spawn([process.execPath, "-e", answerHello], { stdout: "pipe" });
+  cleanups.push(() => dying.kill("SIGKILL"));
+  await dying.stdout.getReader().read();
+  const client = await AgentHostClient.connect(folder);
+  cleanups.push(() => client.close());
+  await Bun.sleep(50);
+  dying.kill("SIGKILL");
+  // Without letting the client see that the connection closed.
+  Bun.sleepSync(100);
+  const start = client.startTurn({ requestId: "turn", sessionId: "one", text: "go", mode: "prompt", askInput: false });
+  rmSync(agentHostSocket(folder));
+  await host((message) => message.type === "hello" ? hello : message.type === "request" ? { type: "reply", requestId: message.request.requestId } : undefined);
+  await start;
 });
