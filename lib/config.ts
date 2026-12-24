@@ -7,6 +7,14 @@ import { z } from "zod";
 import { ComputePolicy } from "./compute-policy.ts";
 import { LinearCredentialSchema, type LinearCredential } from "./linear-auth.ts";
 import { readToolingSource, readToolingSourceAt } from "./tooling-source.ts";
+import { PROVIDERS } from "./providers.ts";
+import {
+  PROVIDER_IDS,
+  ProviderIdSchema,
+  RouterProviderIdSchema,
+  type ProviderId,
+  type RouterProviderId,
+} from "../types/runtime/provider.ts";
 import { RoutingConfigSchema, type RoutingConfig } from "./routing-config.ts";
 
 import { sshLinkSupported } from "./machines/editor-link.ts";
@@ -51,7 +59,7 @@ const RepositoryWorkflowSchema = z.object({
   }).default({ skillset: "", flags: [] }),
   deliver: z.enum(["start-session", "message-session", "queue-session", "steer-session"]),
   /** Session provider; defaults to the machine's ACP provider. */
-  providerId: z.enum(["codex", "claude"]).optional(),
+  providerId: ProviderIdSchema.optional(),
   model: z.string().min(1).optional(),
   /** start-session only: launch the session in plan mode; the server captures
       the plan on exit-plan-mode approval, writes it into the source issue's
@@ -179,8 +187,8 @@ export const RepoConfigSchema = z.object({
     if (workflow.plan && workflow.deliver !== "start-session") {
       context.addIssue({ code: "custom", path: ["workflows", workflowId, "plan"], message: "plan capture requires deliver: start-session" });
     }
-    if (workflow.plan && workflow.providerId === "codex") {
-      context.addIssue({ code: "custom", path: ["workflows", workflowId, "plan"], message: "plan capture requires the claude provider (codex has no plan mode)" });
+    if (workflow.plan && workflow.providerId && !PROVIDERS[workflow.providerId].modes.plan) {
+      context.addIssue({ code: "custom", path: ["workflows", workflowId, "plan"], message: `plan capture requires the claude provider (${workflow.providerId} has no plan mode)` });
     }
   }
   for (const [key, values] of Object.entries(settings.sessionDefaults.labels)) {
@@ -235,7 +243,7 @@ const WebhookSchema = z.object({
 const RouterSchema = z
   .object({
     /** Provider that runs the session-routing prompt. */
-    providerId: z.enum(["codex", "claude"]).default("codex"),
+    providerId: RouterProviderIdSchema.default("codex"),
     model: z.string().min(1).optional(),
     timeoutMs: PositiveIntegerSchema.default(30_000),
   })
@@ -283,12 +291,14 @@ const AcpxSchema = z
   })
   .default({});
 // Presence enables the provider in the UI; command (optional) overrides
-// acpx's built-in adapter launch profile.
+// the provider's default adapter.
+const ProviderSettingsSchema = z.object({ command: CommandSchema.optional() }).optional();
 const ProvidersSchema = z
   .object({
-    codex: z.object({ command: CommandSchema.optional() }).optional(),
-    claude: z.object({ command: CommandSchema.optional() }).optional(),
-  })
+    codex: ProviderSettingsSchema,
+    claude: ProviderSettingsSchema,
+    delta: ProviderSettingsSchema,
+  } satisfies Record<ProviderId, z.ZodType>)
   .default({});
 
 export const ServiceFileSchema = z.object({
@@ -318,7 +328,7 @@ export const ServiceFileSchema = z.object({
     acpx: AcpxSchema,
     acp: z.object({
       hostId: z.string().min(1).optional(),
-      providerId: z.enum(["codex", "claude"]).default("codex"),
+      providerId: ProviderIdSchema.default("codex"),
       model: z.string().min(1).optional(),
     }).default({ providerId: "codex" }),
     installation: z.object({
@@ -396,7 +406,7 @@ export interface WorkflowConfig {
   when: Array<Record<string, string[]>> | null;
   skill: { skillset: string; flags: string[] };
   deliver: "start-session" | "message-session" | "queue-session" | "steer-session";
-  providerId: "codex" | "claude" | null;
+  providerId: ProviderId | null;
   model: string | null;
   plan: { captureToIssue: true; thenState: string | null } | null;
 }
@@ -449,7 +459,7 @@ export interface LinearConnectionConfig {
   agentHandle: string | null;
   /** Portable workspace identity; committed repo configs key on it. */
   workspace: string | null;
-  router: { providerId: "codex" | "claude"; model: string | null; timeoutMs: number };
+  router: { providerId: RouterProviderId; model: string | null; timeoutMs: number };
   editors: ReadonlyArray<EditorConfig>;
 }
 
@@ -485,12 +495,12 @@ export interface ServerConfig {
   hosts: readonly MachineRecord[];
   machine: Machine;
   editors: ReadonlyArray<EditorConfig>;
-  routerProviderId: "codex" | "claude";
+  routerProviderId: RouterProviderId;
   routerModel: string | null;
   routerTimeoutMs: number;
   acpxStateDir: string;
   maxConcurrentTurns?: number;
-  acpxAgentCommands: Partial<Record<"codex" | "claude", string[]>>;
+  acpxAgentCommands: Partial<Record<ProviderId, string[]>>;
   webhookMaxAgeMs: number;
   deployScript: string;
   deployBranch: string;
@@ -498,7 +508,7 @@ export interface ServerConfig {
   endOnState: string;
   acp: {
     hostId?: string;
-    providerId: "codex" | "claude";
+    providerId: ProviderId;
     model?: string;
   };
   connections: Readonly<Record<string, ConnectionConfig>>;
@@ -752,8 +762,10 @@ export function readConfig(filePath: string = configFilePath(), options: ReadCon
     acpxStateDir: absolute(file.machine.acpx.stateDir ?? path.join(installRoot, "acpx")),
     maxConcurrentTurns: file.machine.acpx.maxConcurrentTurns,
     acpxAgentCommands: {
-      ...(file.providers.codex?.command ? { codex: [...file.providers.codex.command] } : {}),
-      ...(file.providers.claude?.command ? { claude: [...file.providers.claude.command] } : {}),
+      ...Object.fromEntries(PROVIDER_IDS.flatMap((id) => {
+        const command = file.providers[id]?.command;
+        return command ? [[id, [...command]]] : [];
+      })),
     },
     webhookMaxAgeMs: firstWebhook?.webhookMaxAgeMs ?? 60_000,
     deployScript:

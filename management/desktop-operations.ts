@@ -12,6 +12,7 @@ import { checkForUpdates, restartService, serviceStatus } from "./service.ts";
 import { run, runOrThrow } from "./run.ts";
 import { listProviderModels } from "./provider-models.ts";
 import { tunnelInfo } from "./tunnel-info.ts";
+import { ProviderIdSchema } from "../types/runtime/index.ts";
 import { DesktopRepositoryReferenceSchema } from "../lib/desktop-sessions.ts";
 import { desktopRepositoryReference, desktopRepositorySessions } from "./desktop-sessions.ts";
 import { controlDevelopmentCompute } from "./development-control.ts";
@@ -33,7 +34,7 @@ export const DesktopOperationSchema = z.discriminatedUnion("method", [
   z.object({ method: z.literal("tasks:resolve"), args: z.tuple([id, id, z.enum(["acknowledge", "cancel", "retry"]), text.max(2000)]) }).strict(),
   z.object({ method: z.literal("tasks:preview"), args: z.tuple([id, id]) }).strict(),
   z.object({ method: z.literal("skills:check"), args: z.tuple([text, text]) }).strict(),
-  z.object({ method: z.literal("provider:models"), args: z.tuple([z.enum(["codex", "claude"])]) }).strict(),
+  z.object({ method: z.literal("provider:models"), args: z.tuple([ProviderIdSchema]) }).strict(),
   z.object({ method: z.literal("tunnel:info"), args: z.tuple([text]) }).strict(),
   z.object({ method: z.literal("fs:list"), args: z.tuple([z.string(), z.enum(["file", "folder"])]) }).strict(),
   z.object({ method: z.literal("repository:validate"), args: z.tuple([text]) }).strict(),
@@ -120,7 +121,7 @@ export async function desktopOperation(file: string, raw: unknown, serviceLabel?
       return url.href;
     }
     case "skills:check": return checkSkills(args[0] as string, args[1] as string);
-    case "provider:models": return listProviderModels(args[0] as string, parseServiceFile(JSON.parse(readConfigDocument(file).raw)).providers);
+    case "provider:models": return listProviderModels(operation.args[0], parseServiceFile(JSON.parse(readConfigDocument(file).raw)).providers);
     case "tunnel:info": return tunnelInfo(args[0] as string);
     case "management:checks": {
       if (!serviceLabel) return runChecks();

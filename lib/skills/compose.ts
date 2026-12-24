@@ -2,7 +2,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-/** Providers map 1:1 onto skill-composer harnesses. */
+import type { ProviderId } from "../../types/runtime/provider.ts";
+import { PROVIDERS } from "../providers.ts";
+
+/** skill-composer's own harnesses. Each provider reads the skills generated for one of them. */
 export type SkillHarness = "claude" | "codex";
 
 export interface ComposedSkill {
@@ -160,18 +163,18 @@ export async function composeWorktreeSkills(
 
 export function resolveSkillPlaceholders(
   prompt: string,
-  harness: SkillHarness,
+  provider: ProviderId,
   skills: Map<string, ComposedSkill>,
 ): string {
   return prompt.replace(SKILL_PLACEHOLDER, (_placeholder, skillset: string, suffix: string) => {
     const token = `${skillset}${suffix ?? ""}`;
     const composed = skills.get(token);
     if (!composed) throw new Error(`Unknown composed skillset '${token}'`);
+    const { harness, sigil } = PROVIDERS[provider].skills;
     if (!composed.harnesses.includes(harness)) {
-      throw new Error(`Composed skillset '${token}' is incompatible with '${harness}'`);
+      throw new Error(`Composed skillset '${token}' is incompatible with '${provider}'`);
     }
-    // Each harness invokes generated skills with its own sigil.
-    return harness === "claude" ? `/${composed.skill}` : `$${composed.skill}`;
+    return `${sigil}${composed.skill}`;
   });
 }
 
@@ -205,11 +208,11 @@ export function withToolingInstructions(
 export async function composeForPrompt(
   worktreePath: string,
   prompt: string,
-  harness: SkillHarness,
+  provider: ProviderId,
   skillsRoot = "agent-skills",
   toolingRoot = worktreePath,
 ): Promise<string> {
   const selections = skillsetsFromPrompt(prompt);
   const skills = await composeWorktreeSkills(worktreePath, selections, skillsRoot, toolingRoot);
-  return withToolingInstructions(resolveSkillPlaceholders(prompt, harness, skills), worktreePath, toolingRoot);
+  return withToolingInstructions(resolveSkillPlaceholders(prompt, provider, skills), worktreePath, toolingRoot);
 }

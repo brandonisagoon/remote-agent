@@ -1,12 +1,13 @@
 import { z } from "zod";
 
 import { MachineSchema } from "../../lib/machines/index.ts";
+import { ProviderIdSchema } from "../runtime/provider.ts";
 import { AgentIssueLabel, type AgentIssueStateValue } from "./agent-issue.ts";
 
 export { MachineSchema } from "../../lib/machines/index.ts";
 export type { Machine } from "../../lib/machines/index.ts";
+export { ProviderIdSchema } from "../runtime/provider.ts";
 
-export const ProviderIdSchema = z.enum(["codex", "claude"]);
 export const SessionRoleSchema = z.enum([
   "primary",
   "delegate",

@@ -7,6 +7,7 @@ import type {
   RouteCandidate,
   SessionRole,
 } from "../../../../../types/sessions/index.ts";
+import { storedProviderId } from "../../../../../types/runtime/index.ts";
 import { AgentIssueState } from "../../../../../types/sessions/index.ts";
 
 function role(value: string | null): SessionRole | null {
@@ -78,7 +79,7 @@ export async function fetchRouteCandidates(
         parentSessionId: null,
         worktreePath: session.worktreePath,
         branchName: null,
-        harness: session.agentCommand === "claude" ? "claude" : "codex",
+        harness: storedProviderId(session.agentCommand),
         machine: session.machineId,
         role: sessionRole,
         lifecycle: null,

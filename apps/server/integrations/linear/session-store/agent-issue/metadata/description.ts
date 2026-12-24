@@ -5,6 +5,8 @@ import {
   getDefaultMachineId,
   getMachine,
 } from "../../../../../../../lib/machines/index.ts";
+import { PROVIDERS } from "../../../../../../../lib/providers.ts";
+import { PROVIDER_IDS, type ProviderId } from "../../../../../../../types/runtime/index.ts";
 import {
   AgentIssueLabel,
   type AgentIssue,
@@ -23,6 +25,10 @@ interface StoredAgentIssueSyncMetadata {
   occurredAt: string;
   sourceKey: string | null;
   sourceIdentifier?: string;
+}
+
+function providerFromLabels(labels: Set<string>): ProviderId {
+  return PROVIDER_IDS.filter((id) => labels.has(PROVIDERS[id].trackerLabel)).at(-1) ?? "codex";
 }
 
 export function parseAgentIssueRuntime(
@@ -58,9 +64,7 @@ export function parseAgentIssueRuntime(
   if (!sessionKey || !worktreePath) return null;
 
   const labels = labelsFromDescription(description);
-  const harness = labels.has(AgentIssueLabel.Harness.Claude)
-    ? "claude"
-    : "codex";
+  const harness = providerFromLabels(labels);
   const machine =
     findMachine({ trackerLabels: labels })?.id ?? getDefaultMachineId();
   const role = labels.has(AgentIssueLabel.Role.Delegate)
@@ -240,7 +244,7 @@ export function agentIssueRuntimeWithLabels(
   const labels = new Set(issue.labels.nodes.map((label) => label.name));
   return {
     ...parsed,
-    harness: labels.has(AgentIssueLabel.Harness.Claude) ? "claude" : "codex",
+    harness: providerFromLabels(labels),
     machine:
       findMachine({ trackerLabels: labels })?.id ?? getDefaultMachineId(),
     role: labels.has(AgentIssueLabel.Role.Delegate)

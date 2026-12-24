@@ -1,3 +1,4 @@
+import { ProviderIdSchema } from "../../../../types/runtime/index.ts";
 import { RuntimeHealthInput, recordRuntimeHealth } from "../../services/tasks/runtime-health.ts";
 import { taskPublicationContext } from "../../services/sessions/task-publication.ts";
 import { publishCleanupStatus } from "../../services/tasks/cleanup-status.ts";
@@ -239,7 +240,7 @@ sessionTaskRoutes.post("/:sessionId/question", async (c) => {
 });
 
 taskRoutes.post("/", async (c) => {
-  const parsed = z.object({ requestKey: z.string().min(1).max(200), repositoryId: z.string().min(1), branchName: z.string().refine(isSafeBranchName, "Invalid branch name"), prompt: z.string().min(1).max(100_000), provider: z.enum(["codex", "claude"]).default("codex") }).strict().safeParse(await c.req.json());
+  const parsed = z.object({ requestKey: z.string().min(1).max(200), repositoryId: z.string().min(1), branchName: z.string().refine(isSafeBranchName, "Invalid branch name"), prompt: z.string().min(1).max(100_000), provider: ProviderIdSchema.default("codex") }).strict().safeParse(await c.req.json());
   if (!parsed.success) return c.json({ error: "Invalid task launch", details: parsed.error.issues }, 400);
   const task = await launchTask({ ...parsed.data, config: c.get("config"), prisma: c.get("prisma"), runtime: c.get("agentRuntime") });
   return c.json({ task: taskResponse(task) }, 201);

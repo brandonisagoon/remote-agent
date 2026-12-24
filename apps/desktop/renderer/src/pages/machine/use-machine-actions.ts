@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import type { ProviderId } from "../../../../../../types/runtime/index.ts";
 import { useConfig } from "@renderer/lib/config-context.tsx";
 import { useHost } from "@renderer/lib/host-context.tsx";
 import { randomHex } from "@renderer/lib/random.ts";
@@ -10,7 +11,7 @@ export function useMachineActions() {
   const navigate = useNavigate();
   const search = { host: host.id };
 
-  const addProvider = (providerId: "codex" | "claude") => {
+  const addProvider = (providerId: ProviderId) => {
     // The native menu can select a configured provider. Open it without
     // replacing its command or any pending edits.
     if (!draft.providers[providerId]) {

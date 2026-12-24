@@ -180,7 +180,8 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "delta"
               ]
             },
             "model": {
@@ -277,6 +278,20 @@
           "additionalProperties": false
         },
         "claude": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "delta": {
           "type": "object",
           "properties": {
             "command": {

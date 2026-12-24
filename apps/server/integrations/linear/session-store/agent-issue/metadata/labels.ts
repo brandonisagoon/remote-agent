@@ -1,4 +1,5 @@
 import { getMachine, getMachines } from "../../../../../../../lib/machines/index.ts";
+import { PROVIDERS } from "../../../../../../../lib/providers.ts";
 import {
   AgentIssueLabel,
   AgentIssueLabelGroup,
@@ -16,6 +17,7 @@ const WORKFLOW_LABELS = new Set<string>(
 const LABEL_GROUP_BY_NAME = new Map<string, string>([
   [AgentIssueLabel.Harness.Claude, AgentIssueLabelGroup.Harness],
   [AgentIssueLabel.Harness.Codex, AgentIssueLabelGroup.Harness],
+  [AgentIssueLabel.Harness.Delta, AgentIssueLabelGroup.Harness],
   [AgentIssueLabel.Role.Primary, AgentIssueLabelGroup.Role],
   [AgentIssueLabel.Role.Delegate, AgentIssueLabelGroup.Role],
   [AgentIssueLabel.Role.Viewer, AgentIssueLabelGroup.Role],
@@ -59,9 +61,7 @@ export function desiredAgentIssueLabelNames(
   const runtime = event.runtime;
   const machine = getMachine({ id: runtime.machine });
   const names = [
-    runtime.harness === "claude"
-      ? AgentIssueLabel.Harness.Claude
-      : AgentIssueLabel.Harness.Codex,
+    PROVIDERS[runtime.harness].trackerLabel,
     runtime.role === "delegate"
       ? AgentIssueLabel.Role.Delegate
       : runtime.role === "viewer"

@@ -3,6 +3,7 @@
 // back into the server over the control socket. Identity comes from the
 // session's environment, injected by the server at launch.
 import { z } from "zod";
+import { PROVIDER_IDS } from "../../../types/runtime/index.ts";
 import { TaskPublication } from "../services/sessions/task-publication.ts";
 import { WorkMapInput } from "../services/tasks/work-map-state.ts";
 import { createInterface } from "node:readline";
@@ -76,7 +77,7 @@ const TOOLS = [
       type: "object",
       properties: {
         prompt: { type: "string", description: "The child's full instruction." },
-        provider: { type: "string", enum: ["codex", "claude"], description: "Defaults to this session's provider." },
+        provider: { type: "string", enum: PROVIDER_IDS, description: "Defaults to this session's provider." },
         model: { type: "string" },
         name: { type: "string", description: "Short label shown in session lists." },
         notifyParent: { type: "boolean", description: "Keep this worker available for follow-up and return completed, failed or cancelled turns to this parent's inbox. End your turn while waiting; do not busy-poll and hold a provider slot." },

@@ -4,7 +4,7 @@ import { verifyBearerToken } from "../../security.ts";
 import { queueInstruction, deliverInstructions } from "../../services/sessions/inbox.ts";
 import path from "node:path";
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 
 import type { AppEnv } from "../../middleware/context.ts";
@@ -15,6 +15,8 @@ import {
   scopeConfig,
 } from "../../../../lib/config.ts";
 import { getMachine, MachineSchema } from "../../../../lib/machines/index.ts";
+import { PROVIDERS } from "../../../../lib/providers.ts";
+import { linkDeltaThread } from "../../services/delta/threads.ts";
 import { spawnAgentThread } from "../../services/launches/index.ts";
 import {
   ProviderIdSchema,
@@ -40,6 +42,15 @@ const LaunchSchema = z.object({
   repositoryId: z.string().min(1).max(128).optional(),
   connectionId: z.string().min(1).max(128).optional(),
 });
+
+/** Delta creates the thread once the first prompt is under way, after any mounts. */
+const THREAD_WAIT_MS = 30_000;
+
+/** Bun closes a connection that is silent for 10 seconds. It passes its server as Hono's env. */
+function keepConnectionOpen(c: Context<AppEnv>): void {
+  const server = c.env as Partial<Bun.Server<unknown>> | undefined;
+  server?.timeout?.(c.req.raw, (2 * THREAD_WAIT_MS) / 1000);
+}
 
 const route = new Hono<AppEnv>();
 
@@ -107,6 +118,7 @@ route.post("/", async (c) => {
         return c.json({ sessionId: task.primarySessionId, taskId: task.id, resumed: true, machine: task.machineId, repositoryId: task.repositoryId }, 200);
       }
     }
+    if (harness === "delta") keepConnectionOpen(c);
     const launched = await spawnAgentThread({
       ...rest,
       provider: harness,
@@ -117,17 +129,23 @@ route.post("/", async (c) => {
       prisma: c.get("prisma"),
       agentRuntime: c.get("agentRuntime"),
     });
+    const deltaThreadId = harness === "delta"
+      ? await linkDeltaThread({ prisma, config, sessionId: launched.session.id, signal: AbortSignal.timeout(THREAD_WAIT_MS) })
+      : null;
     return c.json(
       {
         sessionId: launched.session.id,
         machine: parsed.data.machine,
         acpxRecordId: launched.session.acpxRecordId,
         repositoryId: repository.id,
+        ...(deltaThreadId ? { deltaThreadId } : {}),
       },
       201,
     );
   } catch (error) {
     if (parsed.data.nativeGrant) return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    // Our own agent's errors say what to do, such as signing in to Delta.
+    if (PROVIDERS[parsed.data.harness].bundledAgent) return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
     throw error;
   }
 });

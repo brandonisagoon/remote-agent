@@ -1,3 +1,4 @@
+import type { ProviderId } from "./provider.ts";
 import type { ClosedFamilyReservation, ClosedProviderEvidence } from "./closed-family.ts";
 import type {
   CreateElicitationRequest,
@@ -20,7 +21,7 @@ export interface AgentRuntimeSession {
   acpxRecordId: string | null;
   acpxSessionId: string | null;
   agentSessionId: string | null;
-  agent: "codex" | "claude";
+  agent: ProviderId;
   repositoryId: string;
   machineId: string;
   role: string | null;
@@ -87,7 +88,7 @@ export interface AgentRuntimeTurn {
 
 export interface EnsureAgentSessionInput {
   sessionKey: string;
-  agent: "codex" | "claude";
+  agent: ProviderId;
   cwd: string;
   name?: string;
   worktreePath?: string;
@@ -165,7 +166,9 @@ export interface AgentSessionRuntime {
   ): Promise<SessionConfigOption[]>;
   switchAgent(
     sessionId: string,
-    agent: "codex" | "claude",
+    agent: ProviderId,
+    /** For a provider that takes its model at launch, not as a session setting. */
+    model?: string,
   ): Promise<AgentRuntimeSession>;
   cancel(sessionId: string, reason?: string): Promise<void>;
   close(sessionId: string, reason: string): Promise<void>;

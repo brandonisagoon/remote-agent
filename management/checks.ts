@@ -1,7 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
+import path from "node:path";
 
 import { configFilePath, readConfig, readServiceFile, type ServerConfig } from "../lib/config.ts";
+import { PROVIDERS } from "../lib/providers.ts";
+import { PROVIDER_IDS, type ProviderId } from "../types/runtime/index.ts";
 import { findExecutable, installLayout } from "./paths.ts";
 import { run } from "./run.ts";
 import { resolveCname } from "node:dns/promises";
@@ -58,7 +61,7 @@ export async function runChecks(): Promise<CheckResult[]> {
   results.push(repositoriesCheck(config));
   results.push(await toolingSelectionCheck(config));
   results.push(...(await tunnelChecks(config)));
-  results.push(...providerChecks());
+  results.push(...(await providerChecks()));
 
   return results;
 }
@@ -245,28 +248,29 @@ async function tunnelChecks(config: ServerConfig): Promise<CheckResult[]> {
 
 /** Provider CLIs are peers, not dependencies: we detect them, never install
     them — they carry the user's own credentials and subscriptions. */
-function providerChecks(): CheckResult[] {
-  let enabled: string[];
+async function providerChecks(): Promise<CheckResult[]> {
+  let enabled: ProviderId[];
   try {
     const file = JSON.parse(readFileSync(configFilePath(), "utf8")) as {
       providers?: Record<string, unknown>;
     };
-    enabled = Object.keys(file.providers ?? {});
+    enabled = PROVIDER_IDS.filter((id) => file.providers?.[id]);
   } catch {
     enabled = [];
   }
-  const binaries: Record<string, string> = { codex: "codex", claude: "claude" };
-  return enabled.flatMap((providerId) => {
-    const binary = binaries[providerId];
-    if (!binary) return [];
-    const found = findExecutable(binary);
-    return [found
-      ? { id: `provider-${providerId}`, label: `Provider: ${providerId}`, status: "ok" as const, detail: found }
-      : {
-          id: `provider-${providerId}`,
-          label: `Provider: ${providerId}`,
-          status: "fail" as const,
-          remedy: `install and authenticate the ${binary} CLI`,
-        }];
-  });
+  return Promise.all(enabled.map(providerCheck));
+}
+
+export async function providerCheck(providerId: ProviderId): Promise<CheckResult> {
+  const { cli } = PROVIDERS[providerId];
+  const identity = { id: `provider-${providerId}`, label: `Provider: ${providerId}` };
+  const command = (cli.pathVariable && process.env[cli.pathVariable]) || cli.command;
+  const found = path.isAbsolute(command) ? (existsSync(command) ? command : null) : findExecutable(command);
+  if (!found) return { ...identity, status: "fail", remedy: `install and authenticate the ${path.basename(command)} CLI` };
+  if (cli.authStatus) {
+    const { ok, exitCode, output } = await run(found, cli.authStatus);
+    if (exitCode === 1) return { ...identity, status: "fail", detail: "signed out", remedy: `sign in to ${PROVIDERS[providerId].label}` };
+    if (!ok) return { ...identity, status: "fail", detail: output || "couldn't check whether it is signed in" };
+  }
+  return { ...identity, status: "ok", detail: found };
 }

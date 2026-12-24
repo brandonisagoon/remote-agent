@@ -5,6 +5,7 @@ import { readClosedSessionMessages } from "./closed-history.ts";
 import { cleanupExecutionDirectory, CleanupTransportBlockedError } from "../../services/tasks/cleanup-transport.ts";
 import { assertRequestActive } from "../../request-lifetime.ts";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { assertTaskOpen } from "../../services/tasks/task-state.ts";
 import { queueInstruction, deliverInstructions } from "../../services/sessions/inbox.ts";
 import { TurnCapacity } from "../../services/sessions/turn-capacity.ts";
@@ -58,7 +59,10 @@ import type {
   AgentRuntimeTurnResult,
   AgentSessionRuntime,
   EnsureAgentSessionInput,
+  ProviderId,
 } from "../../../../types/runtime/index.ts";
+import { PROVIDERS } from "../../../../lib/providers.ts";
+import { deltaStateDir, endDeltaThreadLinks, linkDeltaThread } from "../../services/delta/threads.ts";
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
   private values: T[] = [];
@@ -223,7 +227,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         },
       },
       agentRegistry: createAgentRegistry({
-        overrides: this.config.acpxAgentCommands,
+        overrides: { ...bundledAgentCommands(), ...this.config.acpxAgentCommands },
       }),
       // Sessions run unattended; agents get their tool requests approved.
       permissionMode: "approve-all",
@@ -325,9 +329,10 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         mode: "persistent",
         cwd: row.cwd,
         sessionOptions: {
-          ...(input.model ? { model: input.model } : {}),
+          ...(input.model && !PROVIDERS[input.agent].bundledAgent ? { model: input.model } : {}),
           ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
           env: sessionEnvironment(row.id, this.config, { ...input.agentEnv,
+            ...bundledAgentEnvironment(input.agent, this.config, input.model),
             ...(task ? { REMOTE_AGENT_TASK_ID: task.id, ...(task.pinnedToolingRoot ? { REMOTE_AGENT_TOOLING_ROOT: task.pinnedToolingRoot } : {}) } : {}),
           }),
         },
@@ -512,6 +517,11 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         });
         this.activeTurns.set(session.id, current);
         waitingForSession.delete(waiting);
+        const turnOver = new AbortController();
+        const threadLinked = session.agent === "delta"
+          ? linkDeltaThread({ prisma: this.prisma, config: this.config, sessionId: session.id, signal: turnOver.signal })
+              .catch((error) => console.error("Couldn't save the session's Delta thread:", error))
+          : undefined;
         let index = 0;
         try {
           await current.promptStarted;
@@ -591,6 +601,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
           if (this.activeTurns.get(session.id) === current) {
             this.activeTurns.delete(session.id);
           }
+          turnOver.abort();
+          await threadLinked;
           queue.close();
         }
       });
@@ -680,7 +692,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
 
   async switchAgent(
     sessionId: string,
-    agent: "codex" | "claude",
+    agent: ProviderId,
+    model?: string,
   ): Promise<AgentRuntimeSession> {
     const session = await this.requireSession(sessionId);
     if (session.agent === agent) return session;
@@ -702,6 +715,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       id: sessionId,
       agent,
     });
+    await endDeltaThreadLinks(this.prisma, sessionId);
     try {
       const provider = this.runtimeFor(sessionId);
       const handle = await provider.ensureSession({
@@ -709,7 +723,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         agent,
         mode: "persistent",
         cwd: switched.cwd,
-        sessionOptions: { env: sessionEnvironment(sessionId, this.config, priorEnvironment),
+        sessionOptions: { env: sessionEnvironment(sessionId, this.config, { ...priorEnvironment, ...bundledAgentEnvironment(agent, this.config, model) }),
           ...(transcript ? {
               systemPrompt:
                 "Continue the existing Remote Agent conversation summarized below. Preserve its context and wait for the user's next request.\n\n" +
@@ -1130,6 +1144,22 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     await recordSourceLifecycle(this.prisma, saved);
     await this.emit(saved);
   }
+}
+
+/** acpx knows the other providers' adapters. These run from this checkout. acpx only
+ * resumes a session whose command is unchanged, so it can't hold a versioned path such as Bun's own. */
+function bundledAgentCommands(): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(PROVIDERS).flatMap(([id, { bundledAgent }]) =>
+    bundledAgent ? [[id, ["bun", path.resolve(import.meta.dir, "../../../..", bundledAgent.entry)]]] : []));
+}
+
+function bundledAgentEnvironment(agent: ProviderId, config: ServerConfig, model?: string): Record<string, string> {
+  const { bundledAgent } = PROVIDERS[agent];
+  if (!bundledAgent) return {};
+  return {
+    [bundledAgent.stateDirVariable]: deltaStateDir(config),
+    ...(model ? { [bundledAgent.modelVariable]: model } : {}),
+  };
 }
 
 /** Server-owned facts about the session itself, injected into the harness

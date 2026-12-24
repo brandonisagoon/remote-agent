@@ -142,6 +142,16 @@ describe("workflow worker", () => {
     expect(record.comments).toBe(1);
   });
 
+  test("a workflow can start a Delta session with its model", async () => {
+    const record = recorded();
+    const ctx = context();
+    const workflows = { ...ctx.config.repository.workflows, plan: { ...ctx.config.repository.workflows.plan!, providerId: "delta" as const, model: "anthropic/claude-opus-5" } };
+    const result = await createWorkflowWorker(dependencies(record)).execute(issueEvent("plan") as never,
+      { ...ctx, config: { ...ctx.config, repository: { ...ctx.config.repository, workflows } } });
+    expect(result.status).toBe("delivered");
+    expect(record.launched[0]).toMatchObject({ provider: "delta", model: "anthropic/claude-opus-5" });
+  });
+
   test.each(["pencil2", "rocket", "eyes"])("reaction-triggered workflows acknowledge with the triggering %s reaction", async (emoji) => {
     const record = recorded();
     const worker = createWorkflowWorker(dependencies(record));

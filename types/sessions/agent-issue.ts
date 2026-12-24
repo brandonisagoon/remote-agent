@@ -88,6 +88,7 @@ export const AgentIssueLabel = {
   Harness: {
     Claude: "Claude Code",
     Codex: "Codex",
+    Delta: "Delta",
   },
   Role: {
     Primary: "Primary",

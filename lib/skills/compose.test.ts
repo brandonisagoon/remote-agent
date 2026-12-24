@@ -82,6 +82,8 @@ describe("composeForPrompt", () => {
     expect(claude).toBe("Use /skill-composer-plan-flags-tunnel.");
     const codex = await composeForPrompt("/tmp", "Use {{SKILL:plan+tunnel}}.", "codex");
     expect(codex).toBe("Use $skill-composer-plan-flags-tunnel.");
+    const delta = await composeForPrompt("/tmp", "Use {{SKILL:plan+tunnel}}.", "delta");
+    expect(delta).toBe("Use /skill-composer-plan-flags-tunnel.");
   });
 
   test("passes prompts without tokens through untouched", async () => {

@@ -4,6 +4,8 @@ import path from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
 
 import type { ServerConfig } from "../../../lib/config.ts";
+import { PROVIDERS } from "../../../lib/providers.ts";
+import { PROVIDER_IDS, ProviderIdSchema } from "../../../types/runtime/index.ts";
 import type {
   AgentRuntimeSession,
   AgentRuntimeTurn,
@@ -242,10 +244,11 @@ export class RemoteAgentAcpAgent implements acp.Agent {
       if (typeof params.value !== "string") {
         throw acp.RequestError.invalidParams({ message: "provider must be a select value" });
       }
-      if (params.value !== "codex" && params.value !== "claude") {
+      const provider = ProviderIdSchema.safeParse(params.value);
+      if (!provider.success) {
         throw acp.RequestError.invalidParams({ message: "unsupported provider" });
       }
-      session = await this.runtime.switchAgent(session.id, params.value);
+      session = await this.runtime.switchAgent(session.id, provider.data);
       return { configOptions: this.configOptions(session) };
     }
 
@@ -380,10 +383,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
         category: "_provider",
         type: "select",
         currentValue: session.agent,
-        options: [
-          { value: "codex", name: "Codex" },
-          { value: "claude", name: "Claude Code" },
-        ],
+        options: PROVIDER_IDS.map((value) => ({ value, name: PROVIDERS[value].label })),
       },
     ];
     let model = false;

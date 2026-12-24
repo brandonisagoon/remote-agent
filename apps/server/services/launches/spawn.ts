@@ -1,7 +1,7 @@
 import { assertNativeLaunch, bindNativeLaunchSession } from "./native-takeover.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
-import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
+import type { AgentSessionRuntime, ProviderId } from "../../../../types/runtime/index.ts";
 import type {
   Machine,
   SessionLifecycle,
@@ -14,7 +14,7 @@ export interface SpawnAgentThreadInput {
   agentRuntime: AgentSessionRuntime;
   launchKey: string;
   issueIdentifier?: string;
-  provider: "codex" | "claude";
+  provider: ProviderId;
   model?: string;
   prompt: string;
   machine: Machine;

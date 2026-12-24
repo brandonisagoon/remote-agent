@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { AppEnv } from "../../middleware/context.ts";
 import { getRepositoryConfig } from "../../../../lib/config.ts";
+import { ProviderIdSchema } from "../../../../types/runtime/index.ts";
 import {
   removeSessionLabel,
   setSessionLabel,
@@ -15,7 +16,7 @@ import { delegateSession } from "../../services/launches/delegate.ts";
 
 const DelegateSchema = z.object({
   prompt: z.string().min(1).max(100_000),
-  provider: z.enum(["codex", "claude"]).optional(),
+  provider: ProviderIdSchema.optional(),
   model: z.string().min(1).max(128).optional(),
   name: z.string().min(1).max(120).optional(),
   cwd: z.string().min(1).max(4096).optional(),
