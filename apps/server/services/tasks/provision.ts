@@ -13,6 +13,10 @@ async function git(root: string, args: string[]): Promise<string> {
   return out.trim();
 }
 
+const provisioning = new Set<string>();
+/** This process is creating the task's env right now. */
+export const isProvisioningTask = (taskId: string) => provisioning.has(taskId);
+
 /** The repository's command picks the path, so it is recorded only once
  * verified. A failed run leaves its folder and branch for the retry. */
 async function provisionWithCommand(prisma: PrismaClient, task: RemoteTask, repository: RepositoryConfig): Promise<string> {
@@ -20,7 +24,12 @@ async function provisionWithCommand(prisma: PrismaClient, task: RemoteTask, repo
   await prisma.remoteTask.update({ where: { id: task.id }, data: { worktreeFromCommand: true } });
   const worktreePath = await createWorktreeWithCommand({ repository, branchName: task.branchName,
     onOutput: (output) => prisma.remoteTask.updateMany({ where: { id: task.id, phase: { not: "closed" }, ownerPaused: false }, data: { recoveryDetail: `Creating worktree:\n${output}` } }) });
-  await prisma.remoteTask.update({ where: { id: task.id }, data: { worktreePath, baseCommit: await worktreeHead(worktreePath) } });
+  const baseCommit = await worktreeHead(worktreePath);
+  await prisma.$transaction([
+    // A reopened issue can get the same path again after its old env was removed.
+    prisma.remoteTask.updateMany({ where: { worktreePath, id: { not: task.id }, phase: "closed", worktreeFromCommand: true }, data: { worktreePath: null } }),
+    prisma.remoteTask.update({ where: { id: task.id }, data: { worktreePath, baseCommit } }),
+  ]);
   return worktreePath;
 }
 
@@ -29,7 +38,10 @@ async function provisionWithCommand(prisma: PrismaClient, task: RemoteTask, repo
 export async function provisionTaskWorktree(prisma: PrismaClient, taskId: string, repository: RepositoryConfig, directoryName: string): Promise<string> {
   const task = await prisma.remoteTask.findUniqueOrThrow({ where: { id: taskId } });
   if (task.repositoryId !== repository.id) throw new Error("Task repository mismatch");
-  if (repository.worktreeCommand && (task.worktreeFromCommand || !task.worktreePath)) return provisionWithCommand(prisma, task, repository);
+  if (repository.worktreeCommand && (task.worktreeFromCommand || !task.worktreePath)) {
+    provisioning.add(task.id);
+    try { return await provisionWithCommand(prisma, task, repository); } finally { provisioning.delete(task.id); }
+  }
   const worktreePath = task.worktreePath ?? (directoryName
     ? path.resolve(repository.worktreeRoot, directoryName)
     : worktreePathForBranch(repository.worktreeRoot, task.branchName));

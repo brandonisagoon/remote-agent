@@ -168,7 +168,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   readiness separately. External tooling is pinned to a committed revision;
   its policy and skills do not require product adoption files. A repository with
   `worktreeCommand` creates and sets up its own worktree instead; the server only
-  verifies the returned path (`services/launches/worktree-command.ts`). The repository owns the branch convention
+  verifies the returned path (`services/launches/worktree-command.ts`). Its
+  opt-in `cleanupOnClose` runs the repository's delete command once the issue
+  closes (`services/tasks/cleanup-on-close.ts`, `docs/done-retirement.md`). The repository owns the branch convention
   (`branchNaming` templates keyed by connection, rendered from
   provider-supplied facts).
 - Zod v4 schemas in `lib/config.ts` are the single config source; the UI

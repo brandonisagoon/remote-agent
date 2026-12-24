@@ -124,6 +124,15 @@ export const RepoConfigSchema = z.object({
   /** Paths worktreeCommand returns must be inside this folder. `~` works;
       relative paths resolve from the checkout root. */
   worktreeCommandRoot: z.string().min(1).optional(),
+  /** Owner approval to remove an env worktreeCommand created once its issue is
+      completed or canceled. The command runs from the checkout root with the
+      branch appended; it must save unmerged work and be safe to rerun. */
+  cleanupOnClose: z.object({
+    command: CommandSchema,
+    /** Executables the command stops itself, such as a file mount or dev
+        server. They may still have the worktree open when it starts. */
+    ignoreProcesses: z.array(z.string().min(1)).default([]),
+  }).strict().optional(),
   /** Where the skill-composer inputs live, relative to root. */
   skillsRoot: RepositoryRelativePathSchema.default("agent-skills"),
   /** Branch naming policy keyed by portable identifiers only — committed
@@ -154,6 +163,9 @@ export const RepoConfigSchema = z.object({
 }).superRefine((settings, context) => {
   if (Boolean(settings.worktreeCommand) !== Boolean(settings.worktreeCommandRoot)) {
     context.addIssue({ code: "custom", path: ["worktreeCommandRoot"], message: "worktreeCommand and worktreeCommandRoot must be set together" });
+  }
+  if (settings.cleanupOnClose && !settings.worktreeCommand) {
+    context.addIssue({ code: "custom", path: ["cleanupOnClose"], message: "cleanupOnClose requires worktreeCommand" });
   }
   for (const [workflowId, workflow] of Object.entries(settings.workflows)) {
     const conversation = workflow.on.startsWith("comment.");
@@ -402,6 +414,7 @@ export interface RepositoryConfig {
   bootstrapCommand: string[];
   worktreeCommand?: string[];
   worktreeCommandRoot?: string;
+  cleanupOnClose?: { command: string[]; ignoreProcesses: string[] };
   skillsRoot: string;
   /** Worktree directory template per connection id; "*" is the default. */
   worktreeNaming: Record<string, string>;
@@ -598,6 +611,7 @@ export function readConfig(filePath: string = configFilePath(), options: ReadCon
         ...(settings.worktreeCommand && settings.worktreeCommandRoot
           ? { worktreeCommand: [...settings.worktreeCommand], worktreeCommandRoot: absolute(settings.worktreeCommandRoot, root) }
           : {}),
+        ...(settings.cleanupOnClose ? { cleanupOnClose: settings.cleanupOnClose } : {}),
         labels: Object.fromEntries(
           Object.entries(settings.labels).map(([key, group]) => [
             key,

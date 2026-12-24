@@ -423,6 +423,17 @@ export function BootstrapSection({ root, repo }: { root: string; repo: RepoConfi
           Creates and sets up worktrees instead of Git and the bootstrap
           command. Set both; returned paths must be inside the root.
         </p>
+        <CommandField label="Cleanup On Close (optional)" value={repo.config?.cleanupOnClose?.command} onChange={(next) => repo.mutate((config) => {
+          if (next) config.cleanupOnClose = { command: next, ignoreProcesses: config.cleanupOnClose?.ignoreProcesses ?? [] };
+          else delete config.cleanupOnClose;
+        })} />
+        <CommandField label="Processes The Cleanup Stops" value={repo.config?.cleanupOnClose?.ignoreProcesses} onChange={(next) => repo.mutate((config) => {
+          if (config.cleanupOnClose) config.cleanupOnClose.ignoreProcesses = next ?? [];
+        })} />
+        <p className="text-muted-foreground text-xs">
+          Removes a worktree the command above created when its issue is
+          completed or canceled. Setting it approves that without asking.
+        </p>
       </SettingsCard>
     </SettingsSection>
   );

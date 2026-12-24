@@ -58,6 +58,9 @@ A task records its verified path and reuses it on retry. A failed command keeps
 its last lines on the task and leaves its folder; the retry runs the command
 again.
 
+To remove these worktrees when their issue is completed or canceled, add
+[`cleanupOnClose`](done-retirement.md#exception-cleanuponclose).
+
 ## Service-owned contract
 
 Remote Agent owns:

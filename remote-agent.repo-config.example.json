@@ -10,6 +10,14 @@
     "new"
   ],
   "worktreeCommandRoot": "~/.worktrees/example",
+  "cleanupOnClose": {
+    "command": [
+      "bun",
+      "scripts/worktree.ts",
+      "delete"
+    ],
+    "ignoreProcesses": []
+  },
   "skillsRoot": "agent-skills",
   "branchNaming": {
     "*": "{branch}"

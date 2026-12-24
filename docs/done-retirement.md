@@ -1,6 +1,6 @@
 # Retire an already-Done task
 
-An issue's Done state does not authorize cleanup. An authenticated owner can separately authorize retirement of one exact delivered task through `PUT /api/tasks/:taskId/completion/retirement`. The original primary, worktree, tooling pin and finalization request remain unchanged. This path is limited to an open primary whose task is complete and unpaused; closed-primary maintenance is separate.
+An issue's Done state does not authorize cleanup, except in a repository that sets [`cleanupOnClose`](#exception-cleanuponclose). An authenticated owner can separately authorize retirement of one exact delivered task through `PUT /api/tasks/:taskId/completion/retirement`. The original primary, worktree, tooling pin and finalization request remain unchanged. This path is limited to an open primary whose task is complete and unpaused; closed-primary maintenance is separate.
 
 Both inspection and authorization require the owner's bearer credential, including over the local control socket. Session tools and ordinary resource receipts cannot create this authority. The operation records no passing check, release, Git mutation or Linear state change.
 
@@ -51,6 +51,33 @@ Send the latest authority revision with a new stable request key:
 ```
 
 Revocation is allowed even if the task subsequently pauses or its identity changes. A stale write or replay of an earlier grant cannot override it. A prepared finalization fixes its authority and cannot be expanded or rebound by creating another grant. Preserve interrupted resources and reconcile the prepared receipt after revocation.
+
+## Exception: `cleanupOnClose`
+
+A repository whose worktrees come from its own `worktreeCommand` can also let a closed issue remove them. The setting is off by default. Committing it is the owner's approval for that repository, so no retirement request, completion contract or verification receipt is needed.
+
+```json
+{
+  "cleanupOnClose": {
+    "command": ["bun", "scripts/cli.ts", "worktree", "delete"],
+    "ignoreProcesses": ["mount-helper"]
+  }
+}
+```
+
+It applies only to tasks whose worktree `worktreeCommand` created, so it needs external tooling (`repositories.<id>.tooling`), which is what creates tasks. When their issue moves to a completed or canceled status, the server queues a cleanup that:
+
+1. Waits for a running turn, or for the env to finish being created. Queued messages do not start meanwhile.
+2. Reads the issue again and stops if it was reopened.
+3. Closes the task and its sessions. This is permanent: if the issue is reopened after this point, the env stays but needs a new session.
+4. Refuses to continue while a process has the worktree open, except executables named in `ignoreProcesses`.
+5. Runs `<command> <branch>` from the checkout root, without a shell, for up to 15 minutes. The server never deletes anything itself.
+
+The command must save unmerged work before removing anything, be safe to rerun, and stop what it owns, such as the app and file mounts. The server does not stop the app first: `stop-development` only records an intent for a review handoff, which other tooling acts on. Name those processes in `ignoreProcesses`, or step 4 will refuse.
+
+A failure is retried after 5 minutes, 30 minutes and 2 hours, then reported on the issue with the command's last lines. Closing the issue again starts over. The result is a `completion-close-cleanup` receipt in `GET /api/tasks/:taskId/completion`.
+
+The close must reach the server: a repository routed by `linear.userId` only sees status changes made by those users.
 
 ## Validation
 

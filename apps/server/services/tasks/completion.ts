@@ -26,6 +26,7 @@ const CONTRACT = "completion-contract";
 const VERIFICATION = "completion-verification";
 const OBSERVATION = "completion-observation";
 const APPROVAL = "completion-owner-approval";
+const CLOSE_CLEANUP = "completion-close-cleanup";
 export type OwnerMergeApproval = { requestKey: string; contractRevision: number; [key: string]: unknown };
 
 /** Valid inside the enqueue transaction and immediately before inbox claim. */
@@ -105,9 +106,18 @@ export async function inspectTaskCompletion(input: Context) {
   const { task, session } = await ownedTask(input);
   const contract = await contractFor(input.prisma, task.id, session.id);
   const receipts = await input.prisma.runtimeMetadataEvent.findMany({ where: {
-    runtimeSessionId: session.id, source: { in: [`owner:${task.id}`, `observer:${task.id}`] }, action: { in: [VERIFICATION, OBSERVATION, APPROVAL] },
+    runtimeSessionId: session.id, source: { in: [`owner:${task.id}`, `observer:${task.id}`] }, action: { in: [VERIFICATION, OBSERVATION, APPROVAL, CLOSE_CLEANUP] },
   }, orderBy: { sequence: "desc" }, take: 100 });
   return { boundary: contract?.value.boundary ?? "unknown", contract, implementation: { source: "model-reported", phase: task.phase }, receipts: receipts.map((event) => ({ revision: event.sequence, kind: event.action, source: event.source, observedAt: event.occurredAt, ...JSON.parse(event.value!) })) };
+}
+
+/** What cleanupOnClose did. A launch that never got a session has no journal
+ * to write to; its CloseCleanup row keeps the result. */
+export async function recordCloseCleanup(prisma: PrismaClient, task: { id: string; primarySessionId: string | null },
+  result: { requestedAt: Date; outcome: "removed" | "failed"; attempts: number; output: string }) {
+  if (!task.primarySessionId) return;
+  await prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: task.primarySessionId, action: CLOSE_CLEANUP, source: `observer:${task.id}`,
+    key: result.requestedAt.toISOString(), value: JSON.stringify(result) } });
 }
 
 /** Terminal issue states only. Manual Review remains an ordinary progress

@@ -164,3 +164,13 @@ test("persistent diagnostics bound descriptors and never include handle names", 
   expect(message).toContain("123:100"); expect(message).toContain("123:107"); expect(message).not.toContain("123:108"); expect(message).not.toContain("vnode:");
   expect(message.length).toBeLessThan(200); expect(f.commands).toHaveLength(6);
 });
+test("only processes named by the caller may keep the root open", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "handle-ignored-"))); roots.push(root);
+  const observe = (holder: string) => (args: string[]) => ({ exitCode: 0, stderr: Buffer.alloc(0), stdout: args[0] === "lsof" ? record(root)
+    : Buffer.from(args.includes("pid=,comm=") ? `  123 /opt/tools/${holder}\n  456 /bin/other\n` : `  123 /opt/tools/${holder} ${root}\n  456 other\n`) });
+  await assertLinkedPathsIdle([root], observe("mount-helper"), ["mount-helper"]);
+  await expect(assertLinkedPathsIdle([root], observe("mount-helper"))).rejects.toThrow("still references");
+  await expect(assertLinkedPathsIdle([root], observe("editor"), ["mount-helper"])).rejects.toThrow("still references");
+  await expect(assertLinkedPathsIdle([root], args => args[0] === "lsof" ? { ...observe("x")(args), stdout: Buffer.concat([record(root), Buffer.from(`p456\0fcwd\0tDIR\0n${root}\0\n`)]) }
+    : observe("mount-helper")(args), ["mount-helper"])).rejects.toThrow("still holds");
+});
