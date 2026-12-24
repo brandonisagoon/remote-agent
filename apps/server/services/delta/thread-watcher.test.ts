@@ -186,6 +186,17 @@ test("messages from other agents, and turns without a message, aren't posted", a
   expect(await db.prisma.runtimeLifecycleEvent.count()).toBe(0);
 }, LIMIT);
 
+test("a message typed during a turn doesn't get the next turn's answer", async () => {
+  await link();
+  typed("a", "Question");
+  emit(item("steer", "user_message", "and hurry"));
+  answered("a", "Answer");
+  await posted(1);
+  emit(running("b"), item("b-1", "agent_message", "The build finished", "b"), idle);
+  await quiet();
+  expect([...linear.comments.values()]).toEqual(["> **Asked in Delta:** Question\n\nAnswer"]);
+}, LIMIT);
+
 test("a turn from the Delta app can move its session, and closing the session leaves the turn and stops the watcher", async () => {
   const { sessionId } = await link();
   typed("a", "Question");

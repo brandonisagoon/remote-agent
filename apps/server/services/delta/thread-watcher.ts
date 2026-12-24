@@ -180,6 +180,9 @@ class ThreadWatcher {
       const asked = this.messages.splice(0, before).at(-1)?.asked ?? null;
       this.turns.push({ id: item.turn_id, startedAt: at, asked, replies: new Map(), reported: false });
       if (this.live) this.settle();
+    } else {
+      // A message typed during a turn is answered in it, so it doesn't start the next one.
+      this.messages = this.messages.filter((message) => (message.at ?? 0) > (at ?? Infinity));
     }
     if (item.kind === "agent_message") {
       this.turns.find((turn) => turn.id === item.turn_id)?.replies.set(item.id, String(item.content.text ?? ""));
