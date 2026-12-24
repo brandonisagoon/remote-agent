@@ -80,7 +80,7 @@ async function link({ prisma, config, runtime, issue, threadId, worktreePath, br
 
   // Before closing anything, because it fails if the thread isn't there.
   const adopted = existing ? null : await adoptDeltaThread({ config, command: agentCommands(config).delta!, threadId, cwd });
-  for (const session of others) await closeSession(prisma, runtime, session.id, `${issue} moved to Delta thread ${threadId}`);
+  for (const session of others) await closeSession({ prisma, runtime, sessionId: session.id, reason: `${issue} moved to Delta thread ${threadId}` });
 
   if (existing) {
     if (existing.cwd !== cwd) await move(runtime, existing.id, cwd);

@@ -2,7 +2,12 @@ import { DeltaError, type DeltaCli } from "./delta-cli.ts";
 import type { SessionState, SessionStore } from "./session-store.ts";
 
 /** Makes a session for a thread that already exists. It only reads the thread. */
-export async function adoptThread(delta: DeltaCli, store: SessionStore, thread: string, cwd: string): Promise<SessionState> {
+export async function adoptThread({ delta, store, thread, cwd }: {
+  delta: DeltaCli;
+  store: SessionStore;
+  thread: string;
+  cwd: string;
+}): Promise<SessionState> {
   await delta.checkReady();
   const threadId = await openThread(delta, thread);
   // The thread has its own files, so there's nothing to attach.

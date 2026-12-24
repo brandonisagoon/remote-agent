@@ -2,12 +2,12 @@ import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 
 /** Closes a session after the ones it delegated to. Returns how many were open, or null if there's no such session. */
-export async function closeSession(
-  prisma: PrismaClient,
-  runtime: AgentSessionRuntime,
-  sessionId: string,
-  reason: string,
-): Promise<number | null> {
+export async function closeSession({ prisma, runtime, sessionId, reason }: {
+  prisma: PrismaClient;
+  runtime: AgentSessionRuntime;
+  sessionId: string;
+  reason: string;
+}): Promise<number | null> {
   const session = await prisma.runtimeSession.findUnique({
     where: { id: sessionId },
     include: {
