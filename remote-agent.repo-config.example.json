@@ -4,6 +4,20 @@
     "bash",
     "scripts/bootstrap.sh"
   ],
+  "worktreeCommand": [
+    "bun",
+    "scripts/worktree.ts",
+    "new"
+  ],
+  "worktreeCommandRoot": "~/.worktrees/example",
+  "cleanupOnClose": {
+    "command": [
+      "bun",
+      "scripts/worktree.ts",
+      "delete"
+    ],
+    "ignoreProcesses": []
+  },
   "skillsRoot": "agent-skills",
   "branchNaming": {
     "*": "{branch}"

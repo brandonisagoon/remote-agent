@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
+import { redactCredentials } from "../../../../lib/redact.ts";
 import { assertPreparedCleanup, cleanupRetainedResourceIds } from "./cleanup-lifecycle.ts";
 import { retirementDigest } from "./retirement-receipts.ts";
 
@@ -13,10 +14,7 @@ export const CleanupProgress = z.object({ operationRevision: z.number().int().po
   resources: z.array(z.object({ id: z.string(), key: z.string(), state: z.string(), outcome: z.enum(["released", "retained", "blocked", "pending"]), detail: z.string().max(1000).optional() }).strict()).max(2000),
 }).strict();
 function detail(value: string | undefined) {
-  return value?.replace(/[\x00-\x1f\x7f]/g, " ")
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi, "$1[redacted]@")
-    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, "[redacted authorization]")
-    .replace(/\b(token|password|secret|authorization|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]").trim().slice(0, 1000);
+  return value === undefined ? undefined : redactCredentials(value.replace(/[\x00-\x1f\x7f]/g, " ")).trim().slice(0, 1000);
 }
 
 /** Adapter messages are diagnostic only. Terminal progress always comes from

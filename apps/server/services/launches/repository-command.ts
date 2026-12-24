@@ -1,0 +1,74 @@
+import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { redactCredentials } from "../../../../lib/redact.ts";
+
+/** Setup can install dependencies and create databases. */
+export const REPOSITORY_COMMAND_TIMEOUT_MS = 15 * 60_000;
+const TAIL_LINES = 20;
+const STOP_MS = 5000;
+
+const running = new Set<Bun.Subprocess>();
+
+/** The command leads its own group, so its children stop with it. */
+function signalGroup(child: Bun.Subprocess, signal: "SIGTERM" | "SIGKILL") {
+  try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
+}
+
+/** For shutdown: a command left running would overlap with its own retry. */
+export async function stopRepositoryCommands(): Promise<void> {
+  await Promise.all([...running].map(async (child) => {
+    signalGroup(child, "SIGTERM");
+    const timer = setTimeout(() => signalGroup(child, "SIGKILL"), STOP_MS);
+    await child.exited;
+    clearTimeout(timer);
+  }));
+}
+
+async function tail(file: string): Promise<string> {
+  const content = Bun.file(file);
+  const text = await content.slice(Math.max(0, content.size - 16_384)).text();
+  return redactCredentials(Bun.stripANSI(text)).split(/[\r\n]+/).filter((line) => line.trim()).slice(-TAIL_LINES).join("\n");
+}
+
+/** Run a repository-owned command without a shell and return its last lines.
+ * A failure carries those lines. `onOutput` receives them as they change. */
+export async function runRepositoryCommand(command: string[], options: {
+  cwd: string; env?: Record<string, string>; timeoutMs?: number; progressMs?: number; onOutput?: (output: string) => Promise<unknown>;
+}): Promise<string> {
+  const directory = mkdtempSync(path.join(tmpdir(), "remote-agent-command-"));
+  const log = path.join(directory, "output.log");
+  // A file, not a pipe: the command may leave services running that inherited
+  // its output. They must neither keep this call open nor die of a closed pipe.
+  const output = openSync(log, "a");
+  const timeoutMs = options.timeoutMs ?? REPOSITORY_COMMAND_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined, progress: ReturnType<typeof setInterval> | undefined;
+  try {
+    const child = Bun.spawn(command, { cwd: options.cwd, env: { ...Bun.env, ...options.env }, detached: true, stdin: "ignore", stdout: output, stderr: output });
+    running.add(child);
+    void child.exited.finally(() => running.delete(child));
+    let timedOut = false, reported = "", reporting: Promise<unknown> | undefined;
+    timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup(child, "SIGKILL");
+    }, timeoutMs);
+    if (options.onOutput) progress = setInterval(() => {
+      reporting ??= tail(log).then(async (current) => {
+        if (current && current !== reported) await options.onOutput!(reported = current);
+      }).catch(() => {}).finally(() => { reporting = undefined; });
+    }, options.progressMs ?? 2000);
+    const code = await child.exited;
+    clearInterval(progress);
+    await reporting;
+    const last = await tail(log);
+    if (timedOut || code !== 0) {
+      throw new Error(`${timedOut ? `Command timed out after ${Math.round(timeoutMs / 1000)}s` : `Command failed (${code})`}: ${command.join(" ")}${last ? `\n${last}` : ""}`);
+    }
+    return last;
+  } finally {
+    clearTimeout(timer);
+    clearInterval(progress);
+    closeSync(output);
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
