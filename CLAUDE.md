@@ -25,6 +25,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   Repositories only. Routes, requests and draft controllers retain their owner
   across navigation.
 - **CLI** (`remote-agent`) — thin commander skin over `management/`.
+- **`apps/delta-acp`** — standalone ACP agent that runs sessions as Delta threads
+  through the Delta CLI. Usable by any ACP client; it imports nothing from the
+  server. See `apps/delta-acp/README.md`.
 - **`management/`** — the platform layer shared by CLI and GUI:
   provisioning, self-updating deploy with rollback, the doctor checklist
   (`checks.ts` — single source for CLI doctor AND the GUI status tables),
@@ -129,10 +132,10 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 
 - `apps/server` (Hono entry, routes, middleware, ACP, services,
   integrations, workers, workflows, transports, Prisma), `apps/desktop`,
-  `apps/cli` — the three artifacts. The shared kernel at the repo root is
+  `apps/cli` — the three artifacts, plus the standalone `apps/delta-acp`. The shared kernel at the repo root is
   deliberately small: `lib/` (config, skills, machines), `management/`,
   `types/` (+ `generated/`, `test-support/` as tooling).
-- The desktop app and CLI may import only `lib/`, `management/`, and
+- The desktop app, CLI and delta-acp may import only `lib/`, `management/`, and
   `types/` — enforced by `test/contracts/app-boundaries.test.ts`.
   Everything under `apps/server` is server-only.
 
