@@ -50,15 +50,15 @@ export async function queueCloseCleanup(prisma: PrismaClient, config: ServerConf
   return queued;
 }
 
-/** A turn is running or about to run, or the env is still being created. */
+/** A turn is running or about to run, the env is still being created, or the owner paused the task. */
 async function isBusy(runtime: AgentSessionRuntime, task: RemoteTask) {
-  if (isProvisioningTask(task.id)) return true;
+  if (task.ownerPaused || isProvisioningTask(task.id)) return true;
   if (!task.worktreePath) return false;
   return (await runtime.listSessions({ cwd: task.worktreePath })).some((session) => session.cwd === task.worktreePath && session.status !== "closed"
     && (["active", "provisioning"].includes(session.status) || ["executing", "queued"].includes(runtime.observeSessionActivity?.(session.id).state ?? "unknown")));
 }
 
-async function runJob(input: Context, job: CloseCleanup, deps: CloseCleanupDependencies) {
+async function runJob(input: Context, job: CloseCleanup, deps: CloseCleanupDependencies, signal?: AbortSignal) {
   const { prisma, runtime } = input;
   const task = await prisma.remoteTask.findUniqueOrThrow({ where: { id: job.taskId } });
   // A newer close or reopen replaces the job; this attempt's outcome is then stale.
@@ -78,6 +78,11 @@ async function runJob(input: Context, job: CloseCleanup, deps: CloseCleanupDepen
     // The branch, not the task, names the env the command removes.
     const newer = await prisma.remoteTask.findFirst({ where: { repositoryId: task.repositoryId, machineId: task.machineId, branchName: task.branchName, id: { not: task.id }, createdAt: { gt: task.createdAt } } });
     if (newer) return await settle({ state: "stopped", detail: `Task ${newer.id} now owns branch ${task.branchName}` });
+    // The command removes whatever env has this branch, and creating ours may have failed because someone else's did.
+    if (!task.worktreePath) {
+      if (isProvisioningTask(task.id)) return;
+      return await settle({ state: "stopped", detail: "No env was confirmed for this task. If creating it failed halfway, remove what's left by hand" });
+    }
     if (await isBusy(runtime, task)) return;
     const issue = await deps.readIssue(config, { id: job.issueId });
     if (!issue) throw new Error("The issue could not be read from Linear");
@@ -87,13 +92,15 @@ async function runJob(input: Context, job: CloseCleanup, deps: CloseCleanupDepen
     if (await isBusy(runtime, task)) return;
     await closeTaskSessions(prisma, runtime, task, { reason: "The issue was closed; its env is being removed", cancelled: "The issue was closed" });
 
-    if (task.worktreePath && existsSync(task.worktreePath)) await deps.assertIdle(realpathSync(task.worktreePath), cleanup.ignoreProcesses);
+    if (existsSync(task.worktreePath)) await deps.assertIdle(realpathSync(task.worktreePath), cleanup.ignoreProcesses);
+    if (signal?.aborted) return;
     const output = await deps.run([...cleanup.command, task.branchName], { cwd: repository.root });
-    if (task.worktreePath && existsSync(task.worktreePath)) throw new Error(`The cleanup command succeeded but ${task.worktreePath} still exists${output ? `\n${output}` : ""}`);
+    if (existsSync(task.worktreePath)) throw new Error(`The cleanup command succeeded but ${task.worktreePath} still exists${output ? `\n${output}` : ""}`);
     await prisma.remoteTask.update({ where: { id: task.id }, data: { recoveryDetail: "Env removed after the issue was closed" } });
     await recordCloseCleanup(prisma, task, { requestedAt: job.requestedAt, outcome: "removed", attempts: job.attempts + 1, output });
     await settle({ state: "done", attempts: job.attempts + 1, detail: output || null });
   } catch (error) {
+    if (signal?.aborted) return; // Cut off by a shutdown, so it runs again on the next start.
     const detail = error instanceof Error ? error.message : String(error), attempts = job.attempts + 1;
     const delay = CLOSE_CLEANUP_RETRY_MS[job.attempts];
     if (delay !== undefined) return settle({ state: "queued", attempts, nextRunAt: new Date(Date.now() + delay), detail });
@@ -103,24 +110,28 @@ async function runJob(input: Context, job: CloseCleanup, deps: CloseCleanupDepen
   }
 }
 
-export async function runCloseCleanups(input: Context, dependencies: Partial<CloseCleanupDependencies> = {}) {
+export async function runCloseCleanups(input: Context, dependencies: Partial<CloseCleanupDependencies> = {}, signal?: AbortSignal) {
   const jobs = await input.prisma.closeCleanup.findMany({ where: { state: { in: ["queued", "reporting"] }, nextRunAt: { lte: new Date() } }, orderBy: { nextRunAt: "asc" } });
   for (const job of jobs) {
-    try { await runJob(input, job, { ...defaults, ...dependencies }); }
+    if (signal?.aborted) return;
+    try { await runJob(input, job, { ...defaults, ...dependencies }, signal); }
     catch (error) { console.error(`Close cleanup of task ${job.taskId} could not be updated:`, error); }
   }
 }
 
 export function startCloseCleanup(input: Context) {
-  if (!Object.values(input.config.repositories).some((repository) => repository.cleanupOnClose)) return () => {};
-  let running = false;
+  const stopping = new AbortController();
+  let running: Promise<void> | undefined;
   const tick = () => {
-    if (running) return;
-    running = true;
-    void runCloseCleanups(input).catch((error) => console.error("Close cleanup failed:", error)).finally(() => { running = false; });
+    running ??= runCloseCleanups(input, {}, stopping.signal).catch((error) => console.error("Close cleanup failed:", error)).finally(() => { running = undefined; });
   };
   const timer = setInterval(tick, POLL_MS);
   timer.unref();
   tick();
-  return () => clearInterval(timer);
+  /** Starts nothing new, and waits for what's running. */
+  return async () => {
+    stopping.abort();
+    clearInterval(timer);
+    await running;
+  };
 }

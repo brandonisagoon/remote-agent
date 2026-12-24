@@ -67,11 +67,13 @@ A repository whose worktrees come from its own `worktreeCommand` can also let a 
 
 It applies only to tasks whose worktree `worktreeCommand` created, so it needs external tooling (`repositories.<id>.tooling`), which is what creates tasks. When their issue moves to a completed or canceled status, the server queues a cleanup that:
 
-1. Waits for a running turn, or for the env to finish being created. Queued messages do not start meanwhile.
+1. Waits for a running turn, for the env to finish being created, or for the owner to lift a pause. Queued messages do not start meanwhile.
 2. Reads the issue again and stops if it was reopened.
 3. Closes the task and its sessions. This is permanent: if the issue is reopened after this point, the env stays but needs a new session.
 4. Refuses to continue while a process has the worktree open, except executables named in `ignoreProcesses`.
 5. Runs `<command> <branch>` from the checkout root, without a shell, for up to 15 minutes. The server never deletes anything itself.
+
+If `worktreeCommand` failed, the server can't tell whether the env on that branch is its own, so it removes nothing. Remove what's left of it by hand.
 
 The command must save unmerged work before removing anything, be safe to rerun, and stop what it owns, such as the app and file mounts. The server does not stop the app first: `stop-development` only records an intent for a review handoff, which other tooling acts on. Name those processes in `ignoreProcesses`, or step 4 will refuse.
 

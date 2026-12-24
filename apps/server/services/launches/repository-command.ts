@@ -6,6 +6,24 @@ import { redactCredentials } from "../../../../lib/redact.ts";
 /** Setup can install dependencies and create databases. */
 export const REPOSITORY_COMMAND_TIMEOUT_MS = 15 * 60_000;
 const TAIL_LINES = 20;
+const STOP_MS = 5000;
+
+const running = new Set<Bun.Subprocess>();
+
+/** The command leads its own group, so its children stop with it. */
+function signalGroup(child: Bun.Subprocess, signal: "SIGTERM" | "SIGKILL") {
+  try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
+}
+
+/** For shutdown: a command left running would overlap with its own retry. */
+export async function stopRepositoryCommands(): Promise<void> {
+  await Promise.all([...running].map(async (child) => {
+    signalGroup(child, "SIGTERM");
+    const timer = setTimeout(() => signalGroup(child, "SIGKILL"), STOP_MS);
+    await child.exited;
+    clearTimeout(timer);
+  }));
+}
 
 async function tail(file: string): Promise<string> {
   const content = Bun.file(file);
@@ -27,11 +45,12 @@ export async function runRepositoryCommand(command: string[], options: {
   let timer: ReturnType<typeof setTimeout> | undefined, progress: ReturnType<typeof setInterval> | undefined;
   try {
     const child = Bun.spawn(command, { cwd: options.cwd, env: { ...Bun.env, ...options.env }, detached: true, stdin: "ignore", stdout: output, stderr: output });
+    running.add(child);
+    void child.exited.finally(() => running.delete(child));
     let timedOut = false, reported = "", reporting: Promise<unknown> | undefined;
     timer = setTimeout(() => {
       timedOut = true;
-      // The command leads its own group, so its children stop with it.
-      try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+      signalGroup(child, "SIGKILL");
     }, timeoutMs);
     if (options.onOutput) progress = setInterval(() => {
       reporting ??= tail(log).then(async (current) => {

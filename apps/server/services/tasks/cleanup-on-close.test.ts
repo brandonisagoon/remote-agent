@@ -7,6 +7,7 @@ import { testConfig } from "../../../../test-support/config.ts";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
 import { parseRepoConfig, type RepositoryConfig, type ServerConfig } from "../../../../lib/config.ts";
 import { handleIssueWebhook } from "../../integrations/linear/webhooks/issue/handler.ts";
+import { stopRepositoryCommands } from "../launches/repository-command.ts";
 import { deliverInstructions, queueInstruction } from "../sessions/inbox.ts";
 import { beginRuntimeSession } from "../sessions/runtime-registry.ts";
 import { CLOSE_CLEANUP_RETRY_MS, runCloseCleanups, startCloseCleanup, type CloseCleanupDependencies } from "./cleanup-on-close.ts";
@@ -72,12 +73,12 @@ const move = (name: string, type: string, webhookTimestamp = ++clock) => {
   return handleIssueWebhook({ prisma: db.prisma, config, agentRuntime: runtime, deliveryId: crypto.randomUUID(), webhook: {
     type: "Issue", action: "update", webhookTimestamp, data: { id: "issue-1", identifier: "ENG-1", state: { name, type } }, updatedFrom: { stateId: "before" } } });
 };
-const run = (overrides: Partial<CloseCleanupDependencies> = {}) => runCloseCleanups({ prisma: db.prisma, config, runtime }, {
+const run = (overrides: Partial<CloseCleanupDependencies> = {}, signal?: AbortSignal) => runCloseCleanups({ prisma: db.prisma, config, runtime }, {
   readIssue: async () => ({ state: issueState }),
   comment: async (_key, issueId, body) => { comments.push(`${issueId}: ${body}`); return "comment-1"; },
   assertIdle: async (worktree, ignored) => { events.push(`idle ${worktree} ${ignored}`); },
   ...overrides,
-});
+}, signal);
 const job = (taskId: string) => db.prisma.closeCleanup.findUnique({ where: { taskId } });
 const makeDue = () => db.prisma.closeCleanup.updateMany({ data: { nextRunAt: new Date(0) } });
 const deletes = () => existsSync(path.join(directory, "deletes")) ? readFileSync(path.join(directory, "deletes"), "utf8").trim().split("\n") : [];
@@ -230,7 +231,53 @@ test("without the setting, or for a worktree the server created, closing changes
   await run();
   expect(await job(task.id)).toMatchObject({ state: "stopped" });
   expect([deletes(), events]).toEqual([[], []]);
-  startCloseCleanup({ prisma: db.prisma, config, runtime })();
+});
+
+test("a job queued before the setting was removed is stopped, so its task isn't blocked", async () => {
+  const task = await env("one");
+  await move("Done", "completed");
+  delete repository.cleanupOnClose;
+  const stop = startCloseCleanup({ prisma: db.prisma, config, runtime });
+  while ((await job(task.id))!.state === "queued") await Bun.sleep(5);
+  await stop();
+  expect(await job(task.id)).toMatchObject({ state: "stopped" });
+});
+
+test("an env this server never confirmed is left alone, because it may be someone else's", async () => {
+  repository.worktreeCommand = ["bash", "-c", "echo 'env already exists'; exit 1", "new"];
+  const task = await beginTask(db.prisma, { requestKey: "one", repository, machineId: config.machine, connectionId: config.activeConnectionId, issueIdentifier: "ENG-1", branchName: "one" });
+  await expect(provisionTaskWorktree(db.prisma, task.id, repository, "one")).rejects.toThrow("env already exists");
+  await move("Done", "completed"); await run();
+  expect(await job(task.id)).toMatchObject({ state: "stopped", detail: expect.stringContaining("No env was confirmed") });
+  expect(deletes()).toEqual([]);
+});
+
+test("a paused task keeps its env until the owner resumes it", async () => {
+  const task = await env("one");
+  await db.prisma.remoteTask.update({ where: { id: task.id }, data: { ownerPaused: true } });
+  await move("Done", "completed"); await run();
+  expect(await job(task.id)).toMatchObject({ state: "queued", attempts: 0 });
+  expect([deletes(), events]).toEqual([[], []]);
+  await db.prisma.remoteTask.update({ where: { id: task.id }, data: { ownerPaused: false } });
+  await run();
+  expect(existsSync(task.worktree)).toBeFalse();
+});
+
+test("a shutdown stops the command and its children, and the next start runs it again", async () => {
+  const task = await env("one");
+  const pid = path.join(directory, "pid");
+  repository.cleanupOnClose!.command = ["bash", "-c", `sleep 300 & echo $! > "${pid}"; wait`, "delete"];
+  await move("Done", "completed");
+  const stopping = new AbortController(), running = run({}, stopping.signal);
+  while (!existsSync(pid) || !readFileSync(pid, "utf8").trim()) await Bun.sleep(5);
+  stopping.abort();
+  await stopRepositoryCommands();
+  await running;
+  expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow();
+  expect(await job(task.id)).toMatchObject({ state: "queued", attempts: 0 });
+  repository.cleanupOnClose!.command = ["bash", "scripts/delete.sh"];
+  await run();
+  expect(existsSync(task.worktree)).toBeFalse();
 });
 
 test("an older or repeated delivery does not queue again, and only the branch's newest task may remove its env", async () => {

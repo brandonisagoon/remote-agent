@@ -12,6 +12,7 @@ import { startRuntimeEventProjection } from "./services/sessions/runtime-events/
 import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
+import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
 import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
 
@@ -70,7 +71,9 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`Received ${signal}, shutting down`);
   stopInstructionDelivery();
   stopPlacementDelivery();
-  stopCloseCleanup();
+  const cleanupStopped = stopCloseCleanup();
+  await stopRepositoryCommands();
+  await cleanupStopped;
   await stopComputeCollection();
   await stopProjection();
   await controlSocket.close();
