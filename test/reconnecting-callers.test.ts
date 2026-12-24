@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import path from "node:path";
-import * as acp from "@agentclientprotocol/sdk";
+import { openEditor } from "../test-support/editor.ts";
 import { isolatedServer } from "../test-support/isolated-server.ts";
 
 /** The real bridge and session tools, while a real server restarts under them. */
@@ -45,21 +45,10 @@ async function crash() {
   await server.stop();
 }
 
-/** An editor with an open session. `text()` is what it shows of the agent. */
 async function editor() {
-  const bridge = Bun.spawn([process.execPath, "--no-env-file", "apps/server/acp/main.ts"], {
-    cwd: source, stdin: "pipe", stdout: "pipe", stderr: "ignore",
-    env: { PATH: process.env.PATH!, REMOTE_AGENT_CONFIG: server.configFile },
-  });
-  children.push(bridge);
-  let text = "";
-  const client = new acp.ClientSideConnection(() => ({
-    sessionUpdate({ update }) { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") text += update.content.text; },
-    async requestPermission() { return { outcome: { outcome: "cancelled" } }; },
-  }), acp.ndJsonStream(new WritableStream({ write(chunk) { bridge.stdin.write(chunk); void bridge.stdin.flush(); } }), bridge.stdout));
-  await client.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
-  const { sessionId } = await client.newSession({ cwd: path.join(server.root, "repo"), mcpServers: [] });
-  return { client, sessionId, text: () => text, prompt: (message: string) => client.prompt({ sessionId, prompt: [{ type: "text", text: message }] }) };
+  const opened = await openEditor({ configFile: server.configFile, cwd: path.join(server.root, "repo") });
+  children.push(opened.bridge);
+  return opened;
 }
 
 test("an editor gets the whole answer to a prompt that a restart cut off, and can go on", async () => {

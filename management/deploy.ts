@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { configFilePath, readConfig, type ServerConfig } from "../lib/config.ts";
+import { syncAgentHost } from "./agent-host.ts";
 import { findExecutable, installLayout, type InstallLayout } from "./paths.ts";
 import { pauseServer, resumeServer } from "./pause.ts";
 import { runOrThrow } from "./run.ts";
@@ -252,6 +253,7 @@ async function restartAndCheck(context: DeployContext): Promise<boolean> {
   // restart or failed health response does not prove that no server ran.
   context.serverStartedSinceSnapshot = true;
   try {
+    await syncAgentHost(context.config, context.bun, context.effects);
     await context.effects.supervisor().restart(context.definition);
     return await context.effects.health(context.health, 30);
   } catch (error) {

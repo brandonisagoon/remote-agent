@@ -37,6 +37,8 @@ export async function isolatedServer(options: { preload?: string } = {}) {
   const port = await unusedLoopbackPort();
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "ra-server-")));
   const db = await createTestDatabase();
+  // The server writes to it too, and without this a test fails as soon as their writes overlap.
+  await db.prisma.$executeRawUnsafe("PRAGMA busy_timeout = 5000");
   const token = crypto.randomUUID();
   const configFile = path.join(root, "config.json");
   const controlSocket = path.join(root, "control.sock");

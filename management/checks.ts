@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import path from "node:path";
 
+import { agentHostFolder, agentHostIsRunning } from "../lib/agent-host.ts";
 import { configFilePath, readConfig, readServiceFile, type ServerConfig } from "../lib/config.ts";
 import { PROVIDERS } from "../lib/providers.ts";
 import { PROVIDER_IDS, type ProviderId } from "../types/runtime/index.ts";
@@ -9,7 +10,7 @@ import { findExecutable, installLayout } from "./paths.ts";
 import { run } from "./run.ts";
 import { resolveCname } from "node:dns/promises";
 import { listTunnels, tunnelHost, tunnelLabel, tunnelLoginCert, tunnelName } from "./tunnel.ts";
-import { serviceLabel, supervisor } from "./supervisor/index.ts";
+import { agentHostLabel, serviceLabel, supervisor } from "./supervisor/index.ts";
 import { readToolingDeploymentState } from "./tooling-deployment.ts";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -56,6 +57,7 @@ export async function runChecks(): Promise<CheckResult[]> {
   }
 
   results.push(await serviceCheck(config));
+  if (config.agentHost) results.push(await agentHostCheck(config));
   results.push(await serverCheck(config));
   results.push(await acpSocketCheck(config));
   results.push(repositoriesCheck(config));
@@ -110,6 +112,12 @@ async function serviceCheck(config: ServerConfig): Promise<CheckResult> {
         status: "fail",
         remedy: "run: remote-agent install",
       };
+}
+
+export async function agentHostCheck(config: ServerConfig): Promise<CheckResult> {
+  const identity = { id: "agent-host", label: "Agent host" };
+  if (await agentHostIsRunning(agentHostFolder(config.installRoot))) return { ...identity, status: "ok", detail: agentHostLabel(config.serviceName) };
+  return { ...identity, status: "fail", detail: "not answering", remedy: `run: remote-agent restart, or check ${installLayout(config.installRoot).agentHostLog}` };
 }
 
 async function serverCheck(config: ServerConfig): Promise<CheckResult> {

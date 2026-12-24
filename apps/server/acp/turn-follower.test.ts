@@ -32,6 +32,7 @@ async function fixture() {
     },
     neverSent: () => { running = null; },
     follow: (received: Received) => turns.follow({ sessionId, requestId: "turn", prompt: "go", received, cancelled: cancel.signal, closed: new AbortController().signal,
+      onElicitation: async () => ({ action: "cancel" }),
       onUpdate: async ({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") text += update.content.text; } }),
   };
 }
@@ -45,7 +46,7 @@ test("a turn that's still running goes on from the client's last update", async 
   await Bun.sleep(50);
   f.say(3, "four");
   await f.finish();
-  expect((await result)?.status).toBe("completed");
+  expect(await result).toMatchObject({ status: "completed" });
   expect(f.text()).toBe("three four");
 });
 
@@ -54,7 +55,7 @@ test("a turn that ended while the client was away sends the rest", async () => {
   f.say(0, "One ");
   f.say(1, "two");
   await f.finish();
-  expect((await f.follow({ turnId: null, index: -1, text: "" }))?.status).toBe("completed");
+  expect(await f.follow({ turnId: null, index: -1, text: "" })).toMatchObject({ status: "completed" });
   expect(f.text()).toBe("One two");
 });
 
@@ -62,14 +63,14 @@ test("a turn that the last server finished sends the rest from the saved convers
   const f = await fixture();
   f.runtime.history = async () => [{ role: "user", text: "go" }, { role: "agent", text: "One two" }] as Awaited<ReturnType<typeof f.runtime.history>>;
   await f.finish();
-  expect((await f.follow({ turnId: "turn", index: 0, text: "One" }))?.status).toBe("completed");
+  expect(await f.follow({ turnId: "turn", index: 0, text: "One" })).toMatchObject({ status: "completed" });
   expect(f.text()).toBe(" two");
 });
 
 test("a prompt that never arrived is left to be sent", async () => {
   const f = await fixture();
   f.neverSent();
-  expect(await f.follow({ turnId: null, index: -1, text: "" })).toBeNull();
+  expect(await f.follow({ turnId: null, index: -1, text: "" })).toEqual({ sendAs: "turn" });
 });
 
 test("a running turn can be cancelled by a client that came back", async () => {

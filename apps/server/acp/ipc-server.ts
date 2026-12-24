@@ -27,6 +27,8 @@ export async function startAcpIpcServer(input: {
   runtime: AgentSessionRuntime;
   prisma: PrismaClient;
 }): Promise<{ close(): Promise<void> }> {
+  // Before anything is awaited, or it misses the start of a turn that the agent host sends again.
+  const turns = new TurnFollower(input.prisma, input.runtime);
   const socketPath = path.resolve(input.config.acpIpcPath);
   if (socketPath === path.parse(socketPath).root) {
     throw new Error("ACP IPC path cannot be a filesystem root");
@@ -42,7 +44,6 @@ export async function startAcpIpcServer(input: {
   // Raw sockets, so close() can force-disconnect attached bridges — Node's
   // server.close only completes after every connection ends, and a
   // lingering client bridge would otherwise hang shutdown before the WAL flush.
-  const turns = new TurnFollower(input.prisma, input.runtime);
   const sockets = new Set<import("node:net").Socket>();
   const server = createServer((socket) => {
     const stream = acp.ndJsonStream(

@@ -9,7 +9,8 @@ import { assertTaskOpen } from "../../services/tasks/task-state.ts";
 import { queueInstruction, deliverInstructions } from "../../services/sessions/inbox.ts";
 import { TurnCapacity } from "../../services/sessions/turn-capacity.ts";
 import { recordSourceLifecycle } from "../../services/sessions/source-messages.ts";
-import { recordInterruptedTurns, TURN_INTERRUPTED } from "../../services/sessions/interrupted-turns.ts";
+import { recordInterruptedTurns } from "../../services/sessions/interrupted-turns.ts";
+import { TURN_INTERRUPTED } from "../../services/sessions/turn-ids.ts";
 
 import type { AcpSessionRecord } from "acpx/runtime";
 import type {
@@ -18,6 +19,7 @@ import type {
 } from "@agentclientprotocol/sdk";
 
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
+import { AgentHostUnavailable } from "../../../../lib/agent-host.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 import {
   getRepositoryConfig,
@@ -53,9 +55,11 @@ import type {
   AgentHostEvent,
   HostSessionStatus,
   InputAnswer,
+  OpenTurn,
   OwnedSession,
   ResumeSessionRequest,
   StartSessionRequest,
+  StartTurnRequest,
 } from "../../../../types/runtime/agent-host.ts";
 import { AcpxAgentHost } from "../../../host/agent-host.ts";
 import { PROVIDERS } from "../../../../lib/providers.ts";
@@ -114,6 +118,11 @@ function deferred<T>(): Deferred<T> {
 type HostQuestion = Extract<AgentHostEvent, { kind: "question" }>;
 type HostTurnEvent = Extract<AgentHostEvent, { kind: "turnStarted" | "update" | "turnFinished" }>;
 
+/** How long a question waits for a client that lost its connection. The editor bridge gives up after this too. */
+const CLIENT_AWAY_MS = 10 * 60_000;
+
+const START_ATTEMPTS = 3;
+
 /** A turn the host was asked to run, until its result is saved. */
 interface HostTurn {
   requestId: string;
@@ -134,7 +143,10 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     (event: AgentRuntimeEvent) => void | Promise<void>
   >();
   private readonly turnChains = new Map<string, Promise<void>>();
+  /** The turn each session is in. */
   private readonly activeTurns = new Map<string, HostTurn>();
+  /** By turn ID. Two of one session can be open when a server starts, and are then saved one after the other. */
+  private readonly hostTurns = new Map<string, HostTurn>();
   private readonly questions = new Map<string, AbortController>();
   private readonly waitingTurns = new Map<string, Set<AbortController>>();
   private readonly recoveringSessions = new Set<string>();
@@ -154,21 +166,33 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       /** MCP servers every session's harness spawns (e.g. remote-agent's own tools). */
       mcpServers?: McpServer[];
       host?: AgentHost;
+      /** Turns the host didn't stop when the last server did. */
+      openTurns?: OpenTurn[];
     } = {},
   ) {
     this.host = options.host ?? new AcpxAgentHost({ stateDir: config.acpxStateDir, installRoot: config.installRoot });
-    this.host.subscribe((event) => this.receive(event));
     this.capacity = new TurnCapacity(config.maxConcurrentTurns);
+    // Before their events arrive.
+    const openTurns = options.openTurns ?? [];
+    for (const sessionId of new Set(openTurns.map((turn) => turn.sessionId))) this.adoptTurns(sessionId, openTurns.filter((turn) => turn.sessionId === sessionId));
+    this.host.subscribe((event) => this.receive(event));
+  }
+
+  get turnsOutliveServer(): boolean {
+    return Boolean(this.host.confirmEvents);
   }
 
   private receive(event: AgentHostEvent): void {
+    // The next server handles it.
+    if (this.shuttingDown && this.turnsOutliveServer) return;
     if (event.kind === "question") {
       void this.answer(event).catch((error) => console.error("Couldn't answer an agent's question:", error));
     } else if (event.kind === "questionClosed") {
       this.questions.get(event.questionId)?.abort();
+      this.confirm(event);
     } else {
-      const turn = this.activeTurns.get(event.sessionId);
-      if (turn?.requestId === event.turnId) turn.events.push(event);
+      // The end of a turn that isn't known here stays unconfirmed, so that the next server saves it.
+      this.hostTurns.get(event.turnId)?.events.push(event);
     }
   }
 
@@ -179,20 +203,40 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       const answer = event.questionKind === "permission"
         ? await this.interceptPermissionRequest(event, asked.signal)
         : await this.askClient(event, asked.signal);
+      // The next server asks again.
+      if (this.shuttingDown && this.turnsOutliveServer) return;
       await this.host.answerQuestion({ requestId: randomUUID(), questionId: event.questionId, answer });
+      this.confirm(event);
     } finally { this.questions.delete(event.questionId); }
   }
 
   /** Planning questions: forwarded to the attached ACP client. The SDK response
    * allows open-ended actions; anything but accept/decline degrades to cancel. */
   private async askClient(event: Extract<HostQuestion, { questionKind: "input" }>, signal: AbortSignal): Promise<InputAnswer> {
-    const turn = this.activeTurns.get(event.sessionId);
-    try {
-      const response = turn?.requestId === event.turnId ? await turn.onElicitation?.(event.question, { signal }) : undefined;
-      if (response?.action === "accept") return { action: "accept", content: (response.content ?? null) as Record<string, unknown> | null };
-      if (response?.action === "decline") return { action: "decline" };
-    } catch {}
+    const turn = this.hostTurns.get(event.turnId);
+    while (turn) {
+      const ask = turn.onElicitation;
+      try {
+        const response = await ask?.(event.question, { signal });
+        if (response?.action === "accept") return { action: "accept", content: (response.content ?? null) as Record<string, unknown> | null };
+        if (response?.action === "decline") return { action: "decline" };
+        if (response) break;
+      } catch {}
+      if (!this.turnsOutliveServer) break;
+      const until = Date.now() + CLIENT_AWAY_MS;
+      while (turn.onElicitation === ask && !signal.aborted && !this.shuttingDown && Date.now() < until) await Bun.sleep(250);
+      if (turn.onElicitation === ask) break;
+    }
     return { action: "cancel" };
+  }
+
+  runsTurn(requestId: string): boolean {
+    return this.hostTurns.has(requestId);
+  }
+
+  rejoinTurn(requestId: string, onElicitation: AgentElicitationHandler): void {
+    const turn = this.hostTurns.get(requestId);
+    if (this.turnsOutliveServer && turn) turn.onElicitation = onElicitation;
   }
 
   /** Interception is observational; a broken OR HANGING interceptor must
@@ -322,7 +366,9 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       if (!record || record.acpxRecordId !== session.acpxRecordId || record.cwd !== session.cwd || record.acpSessionId !== session.acpxSessionId) {
         throw new Error("Provider record identity changed or is unavailable; inspect the session before recovery");
       }
-      await this.assertProviderStopped(record, { activeSince: session.status === "active" ? session.updatedAt.getTime() : undefined });
+      // An agent in a host that outlived the last server is idle, because this session has no open turn.
+      const idleInHost = this.turnsOutliveServer && Boolean((await this.ownedSession(sessionId))?.agent);
+      if (!idleInHost) await this.assertProviderStopped(record, { activeSince: session.status === "active" ? session.updatedAt.getTime() : undefined });
       // getStatus() reads persisted data too. Check the actual agent PID and
       // reject changing records instead of treating a stored status as liveness.
       const current = await this.readRecord(session.acpxRecordId);
@@ -424,132 +470,32 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         await assertTaskOpen(this.prisma, session.cwd);
         await assertNativeSession(this.prisma, session.id);
         if (signal.aborted) throw new Error("Waiting turn cancelled");
-        const hostTurn: HostTurn = current = {
-          requestId,
-          events: new AsyncPushQueue(),
-          onElicitation: input.onElicitation,
-          cancel: (reason) => this.host.cancelTurn({ requestId: randomUUID(), sessionId: session.id, turnId: requestId, reason }),
-        };
+        const hostTurn = current = this.hostTurn(session.id, requestId, input.onElicitation);
         const cancelInHost = () => void hostTurn.cancel().catch(() => undefined);
         // Before the request, because the first events can beat its reply.
         this.activeTurns.set(session.id, hostTurn);
+        this.hostTurns.set(requestId, hostTurn);
         waitingForSession.delete(waiting);
         signal.addEventListener("abort", cancelInHost, { once: true });
         try {
-          await this.host.startTurn({
+          await this.startInHost({
             requestId,
             sessionId: session.id,
             text: input.text,
             mode: input.mode ?? "prompt",
             // Without a handler, acpx resolves planning questions non-interactively.
             askInput: Boolean(input.onElicitation),
-          });
+          }, signal, executionCwd);
         } catch (error) {
           signal.removeEventListener("abort", cancelInHost);
           this.activeTurns.delete(session.id);
+          this.hostTurns.delete(requestId);
           throw error;
         }
-        const turnOver = new AbortController();
-        const threadLinked = session.agent === "delta"
-          ? linkDeltaThread({ prisma: this.prisma, config: this.config, sessionId: session.id, signal: turnOver.signal })
-              .catch((error) => console.error("Couldn't save the session's Delta thread:", error))
-          : undefined;
-        let index = 0;
         try {
-          for await (const event of hostTurn.events) {
-            if (event.kind === "turnStarted") {
-              await this.emitLifecycle({
-                kind: "turn",
-                id: `${requestId}:started`,
-                sessionId: session.id,
-                requestId,
-                createdAt: event.at,
-                phase: "started",
-              });
-              continue;
-            }
-            if (event.kind === "update") {
-              await this.saveUpdate(session.id, event.update);
-              const projected: AgentRuntimeEvent = {
-                kind: "update",
-                id: `${requestId}:${index++}`,
-                sessionId: session.id,
-                requestId,
-                createdAt: event.at,
-                update: event.update,
-              };
-              queue.push(projected);
-              await this.emit(projected);
-              continue;
-            }
-            const { result } = event;
-            if (result.status !== "completed" && this.interruptedTurns.has(requestId)) {
-              // Not over: the next server continues it, so nothing is told it ended.
-              await this.saveIdle(session.id, result.session);
-              completion.resolve({ status: "cancelled", stopReason: TURN_INTERRUPTED });
-            } else if (result.status === "failed") {
-              await updateRuntimeSessionState(this.prisma, session.id, {
-                status: "error",
-                recoveryDetail: result.error,
-              });
-              completion.resolve({
-                status: "failed",
-                error: result.error,
-              });
-              await this.emitLifecycle({
-                kind: "turn",
-                id: `${requestId}:failed`,
-                sessionId: session.id,
-                requestId,
-                createdAt: event.at,
-                phase: "failed",
-                error: result.error,
-              });
-            } else {
-              await this.saveIdle(session.id, result.session);
-              completion.resolve({
-                status: result.status,
-                ...(result.stopReason ? { stopReason: result.stopReason } : {}),
-              });
-              await this.emitLifecycle({
-                kind: "turn",
-                id: `${requestId}:${result.status}`,
-                sessionId: session.id,
-                requestId,
-                createdAt: event.at,
-                phase: result.status,
-              });
-            }
-            break;
-          }
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          if (this.interruptedTurns.has(requestId)) {
-            await updateRuntimeSessionState(this.prisma, session.id, { status: "idle", recoveryDetail: null });
-            completion.resolve({ status: "cancelled", stopReason: TURN_INTERRUPTED });
-            return;
-          }
-          await updateRuntimeSessionState(this.prisma, session.id, {
-            status: "error",
-            recoveryDetail: message,
-          });
-          completion.resolve({ status: "failed", error: message });
-          await this.emitLifecycle({
-            kind: "turn",
-            id: `${requestId}:failed`,
-            sessionId: session.id,
-            requestId,
-            createdAt: Date.now(),
-            phase: "failed",
-            error: message,
-          });
+          await this.followTurn({ session, turn: hostTurn, settle: completion.resolve, show: (event) => queue.push(event) });
         } finally {
           signal.removeEventListener("abort", cancelInHost);
-          if (this.activeTurns.get(session.id) === hostTurn) {
-            this.activeTurns.delete(session.id);
-          }
-          turnOver.abort();
-          await threadLinked;
           queue.close();
         }
       });
@@ -586,6 +532,198 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         if (current) await current.cancel(reason);
       },
     };
+  }
+
+  private async startInHost(request: StartTurnRequest, signal: AbortSignal, executionCwd: string | undefined): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.host.startTurn(request);
+      } catch (error) {
+        // A host that restarted after the agent was resumed doesn't have that agent.
+        if (!this.turnsOutliveServer || attempt === START_ATTEMPTS || (await this.whenHostIsBack(() => this.ownedSession(request.sessionId)))?.agent || signal.aborted) throw error;
+        await this.handleFor(await this.requireOpenSession(request.sessionId), executionCwd);
+      }
+    }
+  }
+
+  /** For reads that a turn's outcome depends on, which mustn't fail because the host is away. */
+  private async whenHostIsBack<T>(read: () => Promise<T>): Promise<T> {
+    while (true) {
+      try {
+        return await read();
+      } catch (error) {
+        if (!(error instanceof AgentHostUnavailable) || this.shuttingDown) throw error;
+      }
+    }
+  }
+
+  /** Saves and passes on what happens in a turn that the host is running, until it's over. A server that starts
+   * during one gets all of its events again, for clients that missed some. Saving is keyed by the turn, so
+   * saving them twice changes nothing. */
+  private async followTurn({ session, turn, settle, show }: {
+    session: Pick<AgentRuntimeSession, "id" | "agent">;
+    turn: HostTurn;
+    settle: (result: AgentRuntimeTurnResult) => void;
+    show?: (event: AgentRuntimeEvent) => void;
+  }): Promise<void> {
+    const { requestId } = turn;
+    const turnOver = new AbortController();
+    const threadLinked = session.agent === "delta"
+      ? linkDeltaThread({ prisma: this.prisma, config: this.config, sessionId: session.id, signal: turnOver.signal })
+          .catch((error) => console.error("Couldn't save the session's Delta thread:", error))
+      : undefined;
+    let index = 0;
+    try {
+      for await (const event of turn.events) {
+        if (event.kind === "turnStarted") {
+          await this.emitLifecycle({
+            kind: "turn",
+            id: `${requestId}:started`,
+            sessionId: session.id,
+            requestId,
+            createdAt: event.at,
+            phase: "started",
+          });
+          continue;
+        }
+        if (event.kind === "update") {
+          await this.saveUpdate(session.id, event.update);
+          const projected: AgentRuntimeEvent = {
+            kind: "update",
+            id: `${requestId}:${event.number ?? index++}`,
+            sessionId: session.id,
+            requestId,
+            createdAt: event.at,
+            update: event.update,
+          };
+          show?.(projected);
+          await this.emit(projected);
+          continue;
+        }
+        const result = event.result.status === "interrupted" && this.cancelledTurns.has(requestId)
+          ? { status: "cancelled" as const, stopReason: "cancelled", session: undefined } : event.result;
+        if (result.status === "interrupted") {
+          // The host stopped, and its agent with it. Nothing is told that the turn ended, because it's continued.
+          await recordInterruptedTurns(this.prisma, [{ sessionId: session.id, turnId: requestId }], "crash");
+          await this.saveIdle(session.id);
+          settle({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+        } else if (result.status !== "completed" && this.interruptedTurns.has(requestId)) {
+          // Not over: the next server continues it, so nothing is told it ended.
+          await this.saveIdle(session.id, result.session);
+          settle({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+        } else if (result.status === "failed") {
+          await updateRuntimeSessionState(this.prisma, session.id, {
+            status: "error",
+            recoveryDetail: result.error,
+          });
+          settle({
+            status: "failed",
+            error: result.error,
+          });
+          await this.emitLifecycle({
+            kind: "turn",
+            id: `${requestId}:failed`,
+            sessionId: session.id,
+            requestId,
+            createdAt: event.at,
+            phase: "failed",
+            error: result.error,
+          });
+        } else {
+          await this.saveIdle(session.id, result.session);
+          settle({
+            status: result.status,
+            ...(result.stopReason ? { stopReason: result.stopReason } : {}),
+          });
+          await this.emitLifecycle({
+            kind: "turn",
+            id: `${requestId}:${result.status}`,
+            sessionId: session.id,
+            requestId,
+            createdAt: event.at,
+            phase: result.status,
+          });
+        }
+        this.confirm(event);
+        return;
+      }
+      // This server is stopping, and the turn goes on without it.
+      settle({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // The turn itself goes on, and the next server saves the rest.
+      if (this.shuttingDown && this.turnsOutliveServer) return settle({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+      if (this.interruptedTurns.has(requestId)) {
+        await updateRuntimeSessionState(this.prisma, session.id, { status: "idle", recoveryDetail: null });
+        settle({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+        return;
+      }
+      await updateRuntimeSessionState(this.prisma, session.id, {
+        status: "error",
+        recoveryDetail: message,
+      });
+      settle({ status: "failed", error: message });
+      await this.emitLifecycle({
+        kind: "turn",
+        id: `${requestId}:failed`,
+        sessionId: session.id,
+        requestId,
+        createdAt: Date.now(),
+        phase: "failed",
+        error: message,
+      });
+    } finally {
+      if (this.activeTurns.get(session.id) === turn) this.activeTurns.delete(session.id);
+      this.hostTurns.delete(requestId);
+      turnOver.abort();
+      await threadLinked;
+    }
+  }
+
+  /** Turns of one session that were open when this server started, oldest first. */
+  private adoptTurns(sessionId: string, openTurns: OpenTurn[]): void {
+    const turns = openTurns.map(({ turnId }) => this.hostTurn(sessionId, turnId));
+    for (const turn of turns) this.hostTurns.set(turn.requestId, turn);
+    this.activeTurns.set(sessionId, turns[0]!);
+    const release = this.capacity.occupy();
+    const follow = async () => {
+      const session = await this.requireSession(sessionId, true);
+      for (const turn of turns) {
+        if (this.shuttingDown) return;
+        this.activeTurns.set(sessionId, turn);
+        // The end of the one before left it idle.
+        await updateRuntimeSessionState(this.prisma, sessionId, { status: "active", recoveryDetail: null });
+        await this.followTurn({ session, turn, settle: () => undefined });
+      }
+    };
+    const chained = follow()
+      .catch((error) => console.error(`Couldn't follow the open turns of ${sessionId}:`, error))
+      .finally(() => {
+        release();
+        for (const { requestId } of turns) {
+          this.cancelledTurns.delete(requestId);
+          this.hostTurns.delete(requestId);
+        }
+        this.activeTurns.delete(sessionId);
+        if (this.turnChains.get(sessionId) === chained) this.turnChains.delete(sessionId);
+      });
+    this.turnChains.set(sessionId, chained);
+  }
+
+  private hostTurn(sessionId: string, turnId: string, onElicitation?: AgentElicitationHandler): HostTurn {
+    return {
+      requestId: turnId,
+      events: new AsyncPushQueue(),
+      onElicitation,
+      cancel: (reason) => this.host.cancelTurn({ requestId: randomUUID(), sessionId, turnId, reason }),
+    };
+  }
+
+  /** Once what the event changes is saved, the host can forget it. */
+  private confirm({ number, hostId }: AgentHostEvent): void {
+    if (number === undefined || hostId === undefined) return;
+    void this.host.confirmEvents?.({ requestId: randomUUID(), hostId, numbers: [number] })
+      .catch((error) => console.error("The agent host couldn't forget an event:", error));
   }
 
   async enqueue(input: {
@@ -774,6 +912,36 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     for (const controllers of this.waitingTurns.values()) for (const waiting of controllers) waiting.abort();
     this.capacity.stop();
     clearTimeout(this.pauseTimer);
+    if (this.turnsOutliveServer) {
+      await this.leaveTurns();
+      // The host can be down, and this server has to stop either way.
+      await Promise.race([this.releaseIdleSessions(), Bun.sleep(SETTLE_TURNS_MS)]);
+    } else {
+      await this.stopTurns();
+      await this.releaseIdleSessions();
+    }
+  }
+
+  private async releaseIdleSessions(): Promise<void> {
+    // Logical sessions and persistent provider conversations survive a daemon
+    // restart. Only release handles this daemon owns and can prove are idle;
+    // unresolved active work is never relabeled or adopted as an idle transport.
+    const idle: string[] = [];
+    for (const { sessionId: id, agent } of await this.ownedSessions()) {
+      if (!agent || this.activeTurns.has(id) || this.turnChains.has(id) || this.waitingTurns.get(id)?.size || this.recoveringSessions.has(id)) continue;
+      const session = await this.prisma.runtimeSession.findUnique({ where: { id } });
+      if (session && ["idle", "closed"].includes(session.status)) idle.push(id);
+    }
+    if (idle.length) await this.releaseIdleTransports({ sessionIds: idle, check: async () => {}, commit: async () => {} });
+  }
+
+  /** The host goes on with them, and the next server picks them up. */
+  private async leaveTurns(): Promise<void> {
+    for (const turn of this.hostTurns.values()) turn.events.close();
+    await Promise.race([Promise.allSettled(this.turnChains.values()), Bun.sleep(SETTLE_TURNS_MS)]);
+  }
+
+  private async stopTurns(): Promise<void> {
     const running = [...this.activeTurns].filter(([, turn]) => !this.cancelledTurns.has(turn.requestId));
     for (const [, turn] of running) this.interruptedTurns.add(turn.requestId);
     await recordInterruptedTurns(this.prisma, running.map(([sessionId, turn]) => ({ sessionId, turnId: turn.requestId })), "update")
@@ -788,16 +956,6 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       Promise.allSettled([...this.turnChains].filter(([sessionId]) => !delta.has(sessionId)).map(([, chain]) => chain)),
       Bun.sleep(SETTLE_TURNS_MS),
     ]);
-    // Logical sessions and persistent provider conversations survive a daemon
-    // restart. Only release handles this daemon owns and can prove are idle;
-    // unresolved active work is never relabeled or adopted as an idle transport.
-    const idle: string[] = [];
-    for (const { sessionId: id, agent } of await this.ownedSessions()) {
-      if (!agent || this.activeTurns.has(id) || this.turnChains.has(id) || this.waitingTurns.get(id)?.size || this.recoveringSessions.has(id)) continue;
-      const session = await this.prisma.runtimeSession.findUnique({ where: { id } });
-      if (session && ["idle", "closed"].includes(session.status)) idle.push(id);
-    }
-    if (idle.length) await this.releaseIdleTransports({ sessionIds: idle, check: async () => {}, commit: async () => {} });
   }
 
   /** Historical rows confer no transport ownership. This observer never opens,
@@ -975,8 +1133,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
   }
 
   private assertProviderStopped(record: AcpSessionRecord, options: { activeSince?: number; waitMs?: number } = {}): Promise<void> {
-    const { pid, agentStartedAt, lastPromptAt, lastAgentExitAt } = record;
-    return this.host.assertStopped({ requestId: randomUUID(), process: { pid, agentStartedAt, lastPromptAt, lastAgentExitAt }, ...options });
+    const { acpxRecordId, pid, agentStartedAt, lastPromptAt, lastAgentExitAt } = record;
+    return this.host.assertStopped({ requestId: randomUUID(), process: { acpxRecordId, pid, agentStartedAt, lastPromptAt, lastAgentExitAt }, ...options });
   }
 
   private ownedSessions(sessionIds?: string[]): Promise<OwnedSession[]> {
@@ -1016,7 +1174,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     event: Omit<Extract<AgentRuntimeEvent, { kind: "turn" }>, "sequence">,
   ): Promise<void> {
     if (event.phase === "completed") {
-      const output = (await this.output(event.sessionId))?.trim() ?? "";
+      const output = (await this.whenHostIsBack(() => this.output(event.sessionId)))?.trim() ?? "";
       event = { ...event, output: output.length > 8000 ? `…${output.slice(-8000)}` : output };
     }
     const saved = await appendRuntimeLifecycleEvent(this.prisma, event);
@@ -1085,7 +1243,7 @@ export function sessionMcpServers(sessionId: string, config: Pick<ServerConfig, 
 export function createAcpxSessionRuntime(
   prisma: PrismaClient,
   config: ServerConfig,
-  options: { onPermissionRequest?: AgentPermissionInterceptor; mcpServers?: McpServer[]; host?: AgentHost } = {},
+  options: ConstructorParameters<typeof AcpxSessionRuntime>[2] = {},
 ): AgentSessionRuntime {
   return new AcpxSessionRuntime(prisma, config, options);
 }

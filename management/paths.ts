@@ -52,6 +52,7 @@ export interface InstallLayout {
   state: string;
   backups: string;
   serviceLog: string;
+  agentHostLog: string;
   deployLog: string;
 }
 
@@ -64,6 +65,7 @@ export function installLayout(installRoot: string): InstallLayout {
     state,
     backups: path.join(state, "backups"),
     serviceLog: path.join(state, "remote-agent.log"),
+    agentHostLog: path.join(state, "agent-host.log"),
     deployLog: path.join(state, "deploy.log"),
   };
 }

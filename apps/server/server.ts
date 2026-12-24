@@ -1,9 +1,11 @@
 import { startComputeCollection } from "./services/tasks/compute-worker.ts";
 import { createApp } from "./app.ts";
+import { agentHostFolder, agentHostIsRunning } from "../../lib/agent-host.ts";
 import { configFilePath, readConfig, readConfigDatabaseUrl, readServiceFile } from "../../lib/config.ts";
 import { assertBootToolingPolicy, bootToolingSelections } from "./services/tasks/tooling-releases.ts";
 import { applyPragmas, createPrismaClient } from "./prisma.ts";
 import { createAcpxSessionRuntime } from "./transports/acpx/index.ts";
+import { AgentHostClient } from "./transports/agent-host/client.ts";
 import { startAcpIpcServer } from "./acp/ipc-server.ts";
 import { acquireRuntimeOwnership } from "./services/sessions/runtime-owner.ts";
 import { recoverInterruptedCallbacks } from "./services/tasks/tooling-callback-recovery.ts";
@@ -13,7 +15,7 @@ import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
 import { startDeltaThreadWatchers } from "./services/delta/thread-watcher.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
-import { recoverCrashedTurns } from "./services/sessions/interrupted-turns.ts";
+import { recoverCrashedTurns, takeOverFromHost } from "./services/sessions/interrupted-turns.ts";
 import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
 import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
 import { startLinearCatchUp } from "./integrations/linear/catch-up.ts";
@@ -32,12 +34,18 @@ const runtimeOwnership = acquireRuntimeOwnership(config);
 // process provably exited; everything else stays blocked with a diagnosis.
 const callbackRecovery = await recoverInterruptedCallbacks({ prisma }).catch(error => ({ repaired: [], blocked: [{ operationId: "*", reason: error instanceof Error ? error.message : String(error) }] }));
 if (callbackRecovery.repaired.length || callbackRecovery.blocked.length) console.warn(`Tooling callback recovery: ${JSON.stringify(callbackRecovery)}`);
-await recoverCrashedTurns(prisma);
+const hostFolder = agentHostFolder(config.installRoot);
+if (!config.agentHost && await agentHostIsRunning(hostFolder)) throw new Error(`An agent host is still running in ${hostFolder}. Stop it before this server runs agents itself`);
+if (!config.agentHost) await takeOverFromHost(prisma, hostFolder);
+const agentHost = config.agentHost ? await AgentHostClient.connect(hostFolder) : undefined;
+await recoverCrashedTurns(prisma, agentHost?.openTurns.map(({ turnId }) => turnId));
 const agentRuntime = createAcpxSessionRuntime(prisma, config, {
   onPermissionRequest: createPlanCaptureInterceptor({ prisma, config }),
   // Every session discovers remote-agent's own tools (delegate_session,
   // register_thread) as MCP tools; they call back over the control socket.
   mcpServers: [remoteAgentMcpServer()],
+  host: agentHost,
+  openTurns: agentHost?.openTurns,
 });
 const acpIpcServer = await startAcpIpcServer({ config, runtime: agentRuntime, prisma });
 const stopDeltaThreadWatchers = startDeltaThreadWatchers({ prisma, config, runtime: agentRuntime });
@@ -93,6 +101,7 @@ async function shutdown(signal: string): Promise<void> {
   await controlSocket.close();
   await acpIpcServer.close();
   await agentRuntime.shutdown();
+  agentHost?.close();
   await server.stop();
   await prisma.$disconnect();
   runtimeOwnership.release();

@@ -59,6 +59,55 @@ let db: TestDatabase, directory: string;
 beforeEach(async () => { db = await createTestDatabase(); directory = await mkdtemp(path.join(tmpdir(), "agent-host-")); });
 afterEach(async () => { await db.cleanup(); await rm(directory, { recursive: true, force: true }); });
 
+async function runtimeWith(wrap: (host: AcpxAgentHost) => Partial<AgentHost>) {
+  const script = path.join(directory, "agent.cjs");
+  await writeFile(script, AGENT);
+  const config = testConfig({ acpxStateDir: path.join(directory, "acpx"), installRoot: directory, acpxAgentCommands: { codex: [process.execPath, script] } });
+  config.repository = { ...config.repository, root: directory, worktreeRoot: directory };
+  config.repositories = { [config.repository.id]: config.repository };
+  const inner = new AcpxAgentHost({ stateDir: config.acpxStateDir, installRoot: directory });
+  const changed = wrap(inner);
+  const host = new Proxy<AgentHost>(inner, { get: (target, name: keyof AgentHost) => changed[name] ?? (target[name] as (() => unknown) | undefined)?.bind(target) });
+  const runtime = createAcpxSessionRuntime(db.prisma, config, { host });
+  return { runtime, session: await runtime.ensureSession({ sessionKey: "one", agent: "codex", cwd: directory }) };
+}
+const phases = async (requestId: string) => (await db.prisma.runtimeLifecycleEvent.findMany({ where: { requestId } })).map(({ phase }) => phase);
+
+test("a turn cancelled before its agent got the prompt is cancelled, not failed", async () => {
+  const { runtime, session } = await runtimeWith((host) => ({
+    startTurn: async (request) => {
+      await host.startTurn(request);
+      await host.cancelTurn({ requestId: "cancel", sessionId: request.sessionId, turnId: request.requestId });
+    },
+  }));
+  try {
+    const turn = runtime.startTurn({ sessionId: session.id, text: "hang" });
+    expect(await turn.result).toEqual({ status: "cancelled", stopReason: "cancelled" });
+    while ((await phases(turn.requestId)).length === 0) await Bun.sleep(10);
+    expect(await phases(turn.requestId)).toEqual(["cancelled"]);
+    expect((await runtime.getSession(session.id))?.status).toBe("idle");
+  } finally { await runtime.shutdown(); }
+}, 30_000);
+
+test("a turn whose host restarted after resuming the agent still starts", async () => {
+  let starts = 0;
+  const { runtime, session } = await runtimeWith((host) => ({
+    confirmEvents: async () => {},
+    startTurn: async (request) => {
+      if (++starts === 1) {
+        await host.closeSession({ requestId: "stop", sessionId: request.sessionId, reason: "Restarted", keepConversation: true });
+        await host.forgetSession({ requestId: "forget", sessionId: request.sessionId, what: "everything" });
+      }
+      await host.startTurn(request);
+    },
+  }));
+  try {
+    const turn = runtime.startTurn({ sessionId: session.id, text: "ask", onElicitation: async () => ({ action: "accept", content: { name: "me" } }) });
+    expect((await turn.result).status).toBe("completed");
+    expect(starts).toBe(2);
+  } finally { await runtime.shutdown(); }
+}, 90_000);
+
 test("everything between the server and the agent host survives JSON", async () => {
   const script = path.join(directory, "agent.cjs");
   await writeFile(script, AGENT);

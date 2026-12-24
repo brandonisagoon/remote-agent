@@ -3,7 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
 import type { PrismaClient } from "../../../generated/prisma/client.ts";
-import type { AgentRuntimeEvent, AgentRuntimeMessage, AgentRuntimeTurnResult, AgentRuntimeUpdateEvent, AgentSessionRuntime } from "../../../types/runtime/index.ts";
+import { isResend } from "../services/sessions/turn-ids.ts";
+import type { AgentElicitationHandler, AgentRuntimeEvent, AgentRuntimeMessage, AgentRuntimeTurnResult, AgentRuntimeUpdateEvent, AgentSessionRuntime } from "../../../types/runtime/index.ts";
 
 /** What a bridge had of a prompt's answer when its connection broke. */
 export const ReceivedSchema = z.object({
@@ -30,7 +31,7 @@ interface TurnUpdates {
 
 type TurnState =
   | { kind: "over"; result: AgentRuntimeTurnResult }
-  | { kind: "continued"; turnId: string; instructionId: string | null; reattach: boolean }
+  | { kind: "continued"; turnId: string; instructionId: string | null; reattach: boolean; resend: boolean }
   | { kind: "running" | "waiting" | "lost" | "neverSent" };
 
 /** Lets a client that lost its connection get the rest of a turn, including one that a restart cut off and continued. */
@@ -61,7 +62,8 @@ export class TurnFollower {
     for (const wake of this.waiting.get(event.sessionId) ?? []) wake();
   }
 
-  /** Sends what `received` doesn't have, until the turn is over. Null if the agent was never given the prompt. */
+  /** Sends what `received` doesn't have, until the turn is over. Or, if the agent was
+   * never given the prompt, the turn ID to send it with. */
   async follow(input: {
     sessionId: string;
     requestId: string;
@@ -70,8 +72,9 @@ export class TurnFollower {
     cancelled: AbortSignal;
     /** The client's connection. */
     closed: AbortSignal;
+    onElicitation: AgentElicitationHandler;
     onUpdate: (update: Pick<AgentRuntimeUpdateEvent, "update"> & { id?: string }) => Promise<void>;
-  }): Promise<AgentRuntimeTurnResult | null> {
+  }): Promise<AgentRuntimeTurnResult | { sendAs: string }> {
     const { sessionId, received, cancelled, closed, onUpdate } = input;
     let turnId = received.turnId ?? input.requestId;
     let instructionId: string | null = null;
@@ -99,7 +102,7 @@ export class TurnFollower {
         if (state.kind === "over" || state.kind === "continued") {
           const reattach = state.kind === "continued" && state.reattach;
           // The last server ran it, so only the saved conversation has the rest. `/reattach` answers with the whole turn again.
-          if (!updates && !reattach) {
+          if (!updates && !reattach && !(state.kind === "continued" && state.resend)) {
             const missing = missingText(answerText(await this.runtime.history(sessionId), turnId === input.requestId ? input.prompt : null, state.kind === "over"), received.text);
             if (missing) await onUpdate({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: missing } } });
           }
@@ -111,7 +114,8 @@ export class TurnFollower {
           repeated = reattach ? received.text : "";
           continue;
         }
-        if (state.kind === "neverSent") return cancelled.aborted ? { status: "cancelled" } : null;
+        if (state.kind === "neverSent") return cancelled.aborted ? { status: "cancelled" } : { sendAs: turnId };
+        if (state.kind === "running") this.runtime.rejoinTurn?.(turnId, input.onElicitation);
         if (state.kind === "running" && cancelled.aborted && !cancelling) {
           cancelling = true;
           await this.runtime.cancel(sessionId, "Cancelled by the client");
@@ -136,17 +140,19 @@ export class TurnFollower {
   }
 
   private async stateOf(sessionId: string, turnId: string, instructionId: string | null): Promise<TurnState> {
+    // First, because a turn that the last server saw end can still be sending its updates again.
+    if (this.runtime.observeSessionActivity?.(sessionId).requestId === turnId) return { kind: "running" };
+    if (this.runtime.runsTurn?.(turnId)) return { kind: "waiting" };
     const events = await this.prisma.runtimeLifecycleEvent.findMany({ where: { runtimeSessionId: sessionId, requestId: turnId } });
     const end = events.find(({ phase }) => phase !== "started");
     if (end) return { kind: "over", result: { status: end.phase as AgentRuntimeTurnResult["status"], ...(end.error ? { error: end.error } : {}) } };
 
     const interrupted = await this.prisma.interruptedTurn.findUnique({ where: { turnId } });
-    if (interrupted?.state === "continued") return { kind: "continued", turnId: interrupted.continuationTurnId!, instructionId: interrupted.instructionId, reattach: interrupted.reattach };
+    if (interrupted?.state === "continued") return { kind: "continued", turnId: interrupted.continuationTurnId!, instructionId: interrupted.instructionId, reattach: interrupted.reattach, resend: isResend(interrupted.continuationTurnId) };
     if (interrupted?.state === "dismissed") return { kind: "over", result: { status: "cancelled" } };
     if (interrupted?.state.startsWith("stop")) return { kind: "over", result: { status: "failed", error: LOST } };
     if (interrupted) return { kind: "waiting" };
 
-    if (this.runtime.observeSessionActivity?.(sessionId).requestId === turnId) return { kind: "running" };
     if (this.open.has(turnId)) return { kind: "waiting" };
     if (instructionId) {
       const instruction = await this.prisma.runtimeInstruction.findUnique({ where: { id: instructionId } });
@@ -155,6 +161,17 @@ export class TurnFollower {
     }
     return { kind: events.length || await this.runtime.turnWasSent?.(sessionId, turnId) ? "lost" : "neverSent" };
   }
+}
+
+/** Adds an update to what was received. */
+export function noteReceived(received: Received, update: AgentRuntimeUpdateEvent["update"], id: unknown): void {
+  if (typeof id === "string") {
+    const place = updatePlace(id);
+    if (!place) return;
+    if (place.turnId !== received.turnId) received.text = "";
+    Object.assign(received, place);
+  }
+  if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") received.text += update.content.text;
 }
 
 /** Update IDs are `<turn ID>:<place in the turn>`. Null for the server's own notices, such as a full queue. */

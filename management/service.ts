@@ -3,12 +3,13 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 
 import { configFilePath, readConfig, type ServerConfig } from "../lib/config.ts";
+import { syncAgentHost } from "./agent-host.ts";
 import { findExecutable, installLayout, sourceRoot } from "./paths.ts";
 import { runChecks } from "./checks.ts";
 import { pauseServer } from "./pause.ts";
 import { provision } from "./provision.ts";
 import { setupTunnel, tunnelLabel } from "./tunnel.ts";
-import { serverDefinition, supervisor } from "./supervisor/index.ts";
+import { agentHostLabel, serverDefinition, supervisor } from "./supervisor/index.ts";
 
 export interface ManagementResult {
   ok: boolean;
@@ -227,6 +228,7 @@ export async function uninstallService(options: { purge?: boolean } = {}): Promi
   try {
     const config = readConfig();
     await supervisor().uninstall(`dev.${config.serviceName}.service`);
+    await supervisor().uninstall(agentHostLabel(config.serviceName)).catch(() => undefined);
     // The tunnel runner is ours; the tunnel and login in the Cloudflare
     // account are the user's and stay.
     await supervisor().uninstall(tunnelLabel(config.serviceName)).catch(() => undefined);
@@ -250,6 +252,9 @@ export async function restartService(): Promise<ManagementResult> {
     const config = readConfig();
     const layout = installLayout(config.installRoot);
     if (!(await pauseServer(config))) return { ok: false, summary: "Not restarted: a merge or cleanup is still running" };
+    const bun = findExecutable("bun");
+    if (!bun) return { ok: false, summary: "bun was not found on PATH" };
+    await syncAgentHost(config, bun);
     await supervisor().restart(serverDefinition({
       serviceName: config.serviceName,
       appRoot: layout.app,

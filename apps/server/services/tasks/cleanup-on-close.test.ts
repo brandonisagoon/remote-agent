@@ -266,7 +266,7 @@ test("a paused task keeps its env until the owner resumes it", async () => {
 test("a shutdown stops the command and its children, and the next start runs it again", async () => {
   const task = await env("one");
   const pid = path.join(directory, "pid");
-  repository.cleanupOnClose!.command = ["bash", "-c", `sleep 300 & echo $! > "${pid}"; wait`, "delete"];
+  repository.cleanupOnClose!.command = ["bash", "-c", `(trap "sleep 0.5; exit" TERM; while :; do sleep 0.05; done) & echo $! > "${pid}"; wait`, "delete"];
   await move("Done", "completed");
   const stopping = new AbortController(), running = run({}, stopping.signal);
   while (!existsSync(pid) || !readFileSync(pid, "utf8").trim()) await Bun.sleep(5);

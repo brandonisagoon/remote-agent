@@ -22,6 +22,14 @@ test("waits for a merge to finish, and gives up after the limit", async () => {
   expect(await pauseServer(busy, { pollMs: 1, timeoutMs: 20 })).toBe(false);
 });
 
+test("only a server that keeps its agent host is told that agents go on", async () => {
+  const asked: string[] = [];
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: ({ url }) => { asked.push(new URL(url).search); return Response.json({ paused: true, waitingFor: [] }); } });
+  cleanups.push(() => server.stop(true));
+  for (const agentHost of [true, false]) await pauseServer({ port: server.port!, apiKey: "key", agentHost });
+  expect(asked).toEqual(["", "?stopsAgents=true"]);
+});
+
 test("carries on when the server is down or too old to pause", async () => {
   const logs: string[] = [];
   const log = (line: string) => logs.push(line);

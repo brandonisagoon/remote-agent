@@ -12,7 +12,7 @@ export const serverRoutes = new Hono<AppEnv>();
 serverRoutes.post("/pause", async (c) => {
   const runtime = c.get("agentRuntime");
   runtime.pauseTurns?.(PAUSE_MS);
-  const waitingFor = await sessionsToWaitFor(c.get("prisma"), runtime).catch((error) => {
+  const waitingFor = await sessionsToWaitFor(c.get("prisma"), runtime, c.req.query("stopsAgents") === "true").catch((error) => {
     runtime.resumeTurns?.();
     throw error;
   });

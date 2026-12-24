@@ -1,10 +1,11 @@
 import type { ServerConfig } from "../lib/config.ts";
 
-type Server = Pick<ServerConfig, "port" | "apiKey">;
+type Server = Pick<ServerConfig, "port" | "apiKey" | "agentHost">;
 interface PauseOptions { timeoutMs?: number; pollMs?: number; log?: (line: string) => void }
 
+/** `stopsAgents` is for a server whose agent host is about to be turned off. */
 const post = (server: Server, action: "pause" | "resume") =>
-  fetch(`http://127.0.0.1:${server.port}/api/server/${action}`, {
+  fetch(`http://127.0.0.1:${server.port}/api/server/${action}${server.agentHost ? "" : "?stopsAgents=true"}`, {
     method: "POST", headers: { authorization: `Bearer ${server.apiKey}` }, signal: AbortSignal.timeout(15_000),
   });
 

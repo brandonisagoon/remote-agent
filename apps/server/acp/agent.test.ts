@@ -177,6 +177,7 @@ function connection(
     async sessionUpdate(notification: acp.SessionNotification) {
       updates.push(notification);
     },
+    signal: new AbortController().signal,
     async createElicitation(request: acp.CreateElicitationRequest) {
       if (!options.elicit) throw new Error("elicitation unsupported");
       return options.elicit(request);
@@ -443,6 +444,16 @@ describe("Remote Agent ACP proxy", () => {
     const answer = await handler!(request, { signal: new AbortController().signal });
     expect(asked).toHaveLength(1);
     expect(answer).toMatchObject({ action: "accept", content: { approach: "incremental" } });
+  });
+
+  test("a cancel right after a prompt stops it before its turn starts", async () => {
+    const runtime = new FakeRuntime();
+    const agent = new RemoteAgentAcpAgent(connection([]), runtime, testConfig());
+    await initialize(agent);
+    const answer = agent.prompt({ sessionId: "runtime-1", prompt: [{ type: "text", text: "Go" }] });
+    await agent.cancel({ sessionId: "runtime-1" });
+    expect((await answer).stopReason).toBe("cancelled");
+    expect(runtime.lastTurnInput).toBeNull();
   });
 
   test("cancels planning questions when the client cannot render them", async () => {

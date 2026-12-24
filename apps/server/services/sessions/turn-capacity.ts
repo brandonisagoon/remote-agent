@@ -24,14 +24,7 @@ export class TurnCapacity {
       const enter = () => {
         signal.removeEventListener("abort", abort);
         if (this.stopped || signal.aborted) { reject(new Error("Waiting turn cancelled")); return; }
-        this.active++;
-        let released = false;
-        resolve(() => {
-          if (released) return;
-          released = true;
-          this.active--;
-          this.admit();
-        });
+        resolve(this.occupy());
       };
       if (signal.aborted || this.stopped) { reject(new Error("Waiting turn cancelled")); return; }
       if (!this.full) enter();
@@ -40,6 +33,18 @@ export class TurnCapacity {
         signal.addEventListener("abort", abort, { once: true });
       }
     });
+  }
+
+  /** Takes a slot for a turn that is already running, even if that makes more than the limit. */
+  occupy(): () => void {
+    this.active++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active--;
+      this.admit();
+    };
   }
 
   /** Turns that are running carry on; new ones wait for `resume`. */
