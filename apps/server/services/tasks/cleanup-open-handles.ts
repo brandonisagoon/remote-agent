@@ -17,11 +17,11 @@ class UnavailableHandleInventoryError extends Error {
 }
 
 /** Enumerate open handles once instead of recursively walking installed files.
- * No process/descriptor is exempted. NUL fields preserve spaces and newlines. */
+ * No process/descriptor is exempted unless a caller names it. NUL fields preserve spaces and newlines. */
 export function assertRootHandleInventory(root: string, output: Buffer) {
   return assertPathsHandleInventory([root], output);
 }
-function assertPathsHandleInventory(roots: string[], output: Buffer) {
+function assertPathsHandleInventory(roots: string[], output: Buffer, ignored: ReadonlySet<number> = new Set()) {
   if (!roots.length || roots.some(root => !path.isAbsolute(root) || path.normalize(root) !== root) || output.length === 0 || output.length > MAX_BYTES || !output.includes(0)) throw new Error("Root handle inventory is invalid or incomplete");
   const value = new TextDecoder("utf-8", { fatal: true }).decode(output);
   const unavailable: string[] = []; let active = false;
@@ -36,7 +36,7 @@ function assertPathsHandleInventory(roots: string[], output: Buffer) {
     }
     if (!current.type || !current.name && !NAMELESS_KERNEL_HANDLES.has(current.type) || ["unknown", "UNKN"].includes(current.type)
       || ["DIR", "REG"].includes(current.type) && (!current.name || !path.isAbsolute(current.name))) throw unidentifiedFilesystemHandle(processId, current);
-    if (current.name && roots.some(root => contains(root, current!.name!))) active = true;
+    if (current.name && !ignored.has(processId) && roots.some(root => contains(root, current!.name!))) active = true;
     files++; current = undefined;
   };
   for (const token of value.split("\0")) {
@@ -61,18 +61,29 @@ export async function assertLinkedRootIdle(root: string, run: HandleCommand = co
   return assertLinkedPathsIdle([root], run);
 }
 
+function processesNamed(names: string[], run: HandleCommand) {
+  const listed = run(["ps", "-axo", "pid=,comm="]);
+  if (listed.exitCode !== 0 || listed.signalCode || !listed.stdout.length) throw new Error("Linked worktree process inspection failed");
+  return new Set(listed.stdout.toString().split("\n").flatMap(line => {
+    const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    return match && names.includes(path.basename(match[2]!)) ? [Number(match[1])] : [];
+  }));
+}
+
 /** Each attempt is a fresh bounded process/handle snapshot for all exact roots.
- * Only the exact transient vnode observation retries, at most three samples. */
-export async function assertLinkedPathsIdle(roots: string[], run: HandleCommand = command) {
+ * Only the exact transient vnode observation retries, at most three samples.
+ * `ignoreProcesses` exempts executables by name. */
+export async function assertLinkedPathsIdle(roots: string[], run: HandleCommand = command, ignoreProcesses: string[] = []) {
   if (!roots.length || roots.length > 2000 || new Set(roots).size !== roots.length) throw new Error("Filesystem observation scope is invalid");
   for (const root of roots) await assertFinalizationPath(root);
   for (let attempt = 0; attempt < 3; attempt++) {
+    const ignored = ignoreProcesses.length ? processesNamed(ignoreProcesses, run) : new Set<number>();
     const processes = run(["ps", "-axo", "pid=,command="]);
     if (processes.exitCode !== 0 || processes.signalCode || processes.stderr.length || !processes.stdout.length || processes.stdout.length > MAX_BYTES) throw new Error("Linked worktree process inspection failed");
-    if (processes.stdout.toString().split("\n").some(line => roots.some(root => line.includes(root)))) throw new Error("A process command still references the linked worktree");
+    if (processes.stdout.toString().split("\n").some(line => roots.some(root => line.includes(root)) && !ignored.has(Number.parseInt(line, 10)))) throw new Error("A process command still references the linked worktree");
     const handles = run(["lsof", "-nP", "-F0pftn"]);
     if (handles.exitCode !== 0 || handles.signalCode || handles.stderr.length || handles.stdout.length > MAX_BYTES) throw new Error("Linked worktree open-handle inspection failed; absence is unverified");
-    try { assertPathsHandleInventory(roots, handles.stdout); }
+    try { assertPathsHandleInventory(roots, handles.stdout, ignored); }
     catch (error) {
       if (error instanceof UnavailableHandleInventoryError && attempt < 2) continue;
       throw error;

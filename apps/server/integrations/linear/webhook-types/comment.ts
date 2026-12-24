@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LinearCatchUpSchema } from "./envelope.ts";
 
 const LinearUserSchema = z.object({
   id: z.string(),
@@ -18,6 +19,7 @@ export const LinearCommentWebhookSchema = z.object({
   type: z.literal("Comment"),
   action: z.enum(["create", "update"]),
   webhookTimestamp: z.number().int(),
+  catchUp: LinearCatchUpSchema.optional(),
   organizationId: z.string().optional(),
   actor: z.object({ id: z.string() }).nullish(),
   url: z.string().optional(),
