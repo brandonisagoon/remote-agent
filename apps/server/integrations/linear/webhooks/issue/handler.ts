@@ -11,6 +11,7 @@ import {
 import { dispatchEvent } from "../../../../services/dispatcher/index.ts";
 import { matchWorkflows } from "../../../../workflows/match.ts";
 import { createWebhookReceipt } from "../../../../services/receipts/store.ts";
+import { queueCloseCleanup } from "../../../../services/tasks/cleanup-on-close.ts";
 import { issueStateChange } from "../change.ts";
 import { isCleanupResumeWebhook } from "../../../../services/tasks/cleanup-resume-webhook.ts";
 
@@ -32,12 +33,13 @@ export async function handleIssueWebhook(input: {
   const stateName = data.state?.name;
   if (!stateName) return { kind: IssueWebhookResultKind.Ignored };
   if (await isCleanupResumeWebhook(prisma, config, webhook)) return { kind: IssueWebhookResultKind.Ignored };
+  const cleanupQueued = await queueCloseCleanup(prisma, config, webhook);
   const matched = matchWorkflows({
     config,
     on: "issue.state-changed",
     fields: { "issue.state": stateName },
   });
-  if (matched.length === 0) return { kind: IssueWebhookResultKind.Ignored };
+  if (matched.length === 0) return cleanupQueued ? { kind: IssueWebhookResultKind.Triggered, workflowIds: [] } : { kind: IssueWebhookResultKind.Ignored };
 
   const receipt = await prisma.$transaction((tx) => createWebhookReceipt(tx as PrismaClient, {
     webhookId: config.activeWebhookId,

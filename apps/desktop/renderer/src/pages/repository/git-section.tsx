@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import { useHost } from "@renderer/lib/host-context.tsx";
 import { chooseHostPath } from "@renderer/components/remote-path-picker.tsx";
 import type { ServiceFile } from "../../../../../../lib/config.ts";
@@ -327,6 +328,33 @@ function commandForScript(relativePath: string): string[] {
   return [relativePath.startsWith("/") ? relativePath : `./${relativePath}`];
 }
 
+/** An optional command, split on spaces and committed on blur so a space can
+    be typed. Commands whose arguments contain spaces need the JSON file. */
+function CommandField({ label, value, onChange }: {
+  label: string;
+  value: string[] | undefined;
+  onChange(next: string[] | undefined): void;
+}) {
+  const id = useId();
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        value={text ?? value?.join(" ") ?? ""}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => {
+          if (text === null) return;
+          const next = text.split(/\s+/).filter(Boolean);
+          onChange(next.length ? next : undefined);
+          setText(null);
+        }}
+      />
+    </div>
+  );
+}
+
 export function BootstrapSection({ root, repo }: { root: string; repo: RepoConfigDraft }) {
   const { host } = useHost();
   const command = repo.config?.bootstrapCommand ?? [];
@@ -383,6 +411,29 @@ export function BootstrapSection({ root, repo }: { root: string; repo: RepoConfi
             session · non-zero exit fails the launch.
           </p>
         </div>
+        <CommandField label="Worktree Command (optional)" value={repo.config?.worktreeCommand} onChange={(next) => repo.mutate((config) => {
+          if (next) config.worktreeCommand = next;
+          else delete config.worktreeCommand;
+        })} />
+        <Field label="Worktree Command Root" value={repo.config?.worktreeCommandRoot ?? ""} onChange={(next) => repo.mutate((config) => {
+          if (next) config.worktreeCommandRoot = next;
+          else delete config.worktreeCommandRoot;
+        })} />
+        <p className="text-muted-foreground text-xs">
+          Creates and sets up worktrees instead of Git and the bootstrap
+          command. Set both; returned paths must be inside the root.
+        </p>
+        <CommandField label="Cleanup On Close (optional)" value={repo.config?.cleanupOnClose?.command} onChange={(next) => repo.mutate((config) => {
+          if (next) config.cleanupOnClose = { command: next, ignoreProcesses: config.cleanupOnClose?.ignoreProcesses ?? [] };
+          else delete config.cleanupOnClose;
+        })} />
+        <CommandField label="Processes The Cleanup Stops" value={repo.config?.cleanupOnClose?.ignoreProcesses} onChange={(next) => repo.mutate((config) => {
+          if (config.cleanupOnClose) config.cleanupOnClose.ignoreProcesses = next ?? [];
+        })} />
+        <p className="text-muted-foreground text-xs">
+          Removes a worktree the command above created when its issue is
+          completed or canceled. Setting it approves that without asking.
+        </p>
       </SettingsCard>
     </SettingsSection>
   );

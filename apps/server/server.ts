@@ -12,6 +12,8 @@ import { startRuntimeEventProjection } from "./services/sessions/runtime-events/
 import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
+import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
+import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
 import { startLinearCatchUp } from "./integrations/linear/catch-up.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
 
@@ -47,6 +49,7 @@ const stopProjection = startRuntimeEventProjection({
 const app = createApp({ config, agentRuntime, prisma });
 const localApp = createApp({ config, agentRuntime, prisma, trustLocal: true });
 const stopComputeCollection = startComputeCollection({ prisma, config, runtime: agentRuntime });
+const stopCloseCleanup = startCloseCleanup({ prisma, config, runtime: agentRuntime });
 const stopPlacementDelivery = startPlacementDelivery(prisma, routingRequest(config, (request) => localApp.fetch(request)));
 
 const server = Bun.serve({
@@ -76,6 +79,9 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`Received ${signal}, shutting down`);
   stopInstructionDelivery();
   stopPlacementDelivery();
+  const cleanupStopped = stopCloseCleanup();
+  await stopRepositoryCommands();
+  await cleanupStopped;
   await stopLinearCatchUp();
   await stopComputeCollection();
   await stopProjection();

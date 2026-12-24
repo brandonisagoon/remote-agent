@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { awaitsCloseCleanup } from "../tasks/task-state.ts";
 import { cleanupTransportAllowsInstruction } from "../tasks/cleanup-transport.ts";
 import { cleanupInstructionAllows, prepareQueuedCleanupTransport, CLEANUP_INSTRUCTION, type CleanupInboxStore } from "../tasks/cleanup-inbox.ts";
 import { randomUUID } from "node:crypto";
@@ -211,7 +212,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
         }
         if (session.status === "active" || session.status === "provisioning") continue;
         const task = await prisma.remoteTask.findUnique({ where: { worktreePath: session.cwd } });
-        if (task && (task.ownerPaused || task.phase === "closed")) continue;
+        if (task && (task.ownerPaused || task.phase === "closed" || await awaitsCloseCleanup(prisma, task.id))) continue;
         if (!(await instructionAuthorityAllows(prisma, receipt, config))) continue;
         try {
           if (!(await prepareQueuedCleanupTransport({ prisma, runtime, config, receipt }))) continue;
@@ -236,7 +237,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
               if (!(await sourceAuthorityAllows(prisma, config, receipt))) return false;
               return prisma.$transaction(async (tx) => {
               const currentTask = await tx.remoteTask.findUnique({ where: { worktreePath: session.cwd } });
-              if (currentTask && (currentTask.ownerPaused || currentTask.phase === "closed")) return false;
+              if (currentTask && (currentTask.ownerPaused || currentTask.phase === "closed" || await awaitsCloseCleanup(tx, currentTask.id))) return false;
               if (!(await instructionAuthorityAllows(tx, receipt, config))) return false;
               if (toolingTurn && !(await toolingTurn.claim(tx))) return false;
               const claim = await tx.runtimeInstruction.updateMany({ where: { id: receipt.id, state: "queued" }, data: { state: "dispatching", detail: null, executionRequestId: requestId } });

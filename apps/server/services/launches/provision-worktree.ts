@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import type { RepositoryConfig } from "../../../../lib/config.ts";
+import { createWorktreeWithCommand } from "./worktree-command.ts";
 import { resolveWorktreeBase, resolveWorktreeCommonDirectory } from "./worktree-base.ts";
 
 const registering = new Map<string, Promise<void>>();
@@ -87,6 +88,7 @@ async function runRepositoryBootstrap(
 export async function provisionWorktree(
   input: ProvisionWorktreeInput,
 ): Promise<string> {
+  if (input.repository.worktreeCommand) return createWorktreeWithCommand(input);
   const worktreePath = input.directoryName
     ? path.join(input.repository.worktreeRoot, input.directoryName)
     : worktreePathForBranch(input.repository.worktreeRoot, input.branchName);
