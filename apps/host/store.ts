@@ -6,6 +6,15 @@ import type { AgentHostEvent, ConfirmEventsRequest, OpenTurn } from "../../types
 
 const REPLIES_KEPT_MS = 7 * 24 * 60 * 60_000;
 
+/** Whether a host has nothing left that a server must still save. It may be running. */
+export function nothingUnsaved(file: string): boolean {
+  const db = new Database(file, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    return !db.query("SELECT 1 FROM events UNION ALL SELECT 1 FROM turns LIMIT 1").get();
+  } finally { db.close(); }
+}
+
 /** What the host must remember for the server: events it hasn't confirmed, turns that aren't settled, and requests already done. */
 export class HostStore {
   private readonly db: Database;

@@ -2,13 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { agentHostFolder, agentHostSocket } from "../lib/agent-host.ts";
 import { createTestDatabase } from "../test-support/db.ts";
 import { testConfig } from "../test-support/config.ts";
 import { deployLocked, type DeployContext } from "./deploy.ts";
 import { installLayout } from "./paths.ts";
 import { runOrThrow } from "./run.ts";
+import { agentHostLabel } from "./supervisor/index.ts";
 import { syncTree } from "./sync-tree.ts";
 import { readToolingDeploymentState } from "./tooling-deployment.ts";
 
@@ -25,8 +29,13 @@ async function fixture(failure: "build" | "migrate" | "health" | "restart", hook
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
   writeFileSync(path.join(layout.repo, "lib/tooling-server-protocol.json"), JSON.stringify({ contract: "remote-agent.server-tooling/v1", selectionVersion: 1, operationProtocol: { min: 1, max: 1 } }));
+  writeFileSync(path.join(layout.repo, "lib/agent-host-protocol.json"), JSON.stringify({ host: [1], server: [1] }));
+  const hostCode = path.join(layout.repo, "apps", "host", "main.ts");
+  mkdirSync(path.dirname(hostCode), { recursive: true });
+  writeFileSync(hostCode, "previous");
   writeFileSync(path.join(layout.repo, "candidate.txt"), "previous");
   git("add", "."); git("commit", "-qm", "previous"); const previous = git("rev-parse", "HEAD");
+  writeFileSync(hostCode, "target");
   writeFileSync(path.join(layout.repo, "candidate.txt"), "target");
   git("add", "."); git("commit", "-qm", "target"); const target = git("rev-parse", "HEAD");
   git("update-ref", "refs/remotes/origin/main", target); git("reset", "--hard", "-q", previous);
@@ -67,6 +76,7 @@ async function fixture(failure: "build" | "migrate" | "health" | "restart", hook
         return "";
       },
       sync: syncTree,
+      greet: async () => {},
       settle: async () => {},
       pause: async () => { events.push("pause"); return true; },
       resume: async () => { events.push("resume"); },
@@ -93,6 +103,27 @@ test("a build failure leaves the server running and puts its files back", async 
   expect(f.events, `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", "resume"]);
   expect(f.git("rev-parse", "HEAD")).toBe(f.previous);
   expect(readFileSync(path.join(f.layout.app, "candidate.txt"), "utf8")).toBe("previous");
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("an update whose agent host doesn't work leaves the server and its host running", async () => {
+  const f = await fixture("migrate");
+  f.context.config.agentHost = true;
+  const folder = agentHostFolder(f.root, "1");
+  syncTree(f.layout.repo, path.join(folder, "app"));
+  const host = createServer().listen(agentHostSocket(folder));
+  cleanups.push(async () => { host.close(); });
+  await once(host, "listening");
+  const service = f.context.effects.supervisor();
+  f.context.effects.greet = async () => { throw new Error("synthetic unhealthy host"); };
+  f.context.effects.supervisor = () => ({ ...service, registered: async () => true,
+    install: async ({ label }) => { f.events.push(`install ${label}`); },
+    uninstall: async (label) => { f.events.push(`uninstall ${label}`); },
+  });
+  expect(await deployLocked(f.context, true)).toBe("failed");
+  const added = agentHostLabel("isolated-deploy-fixture", "2");
+  expect(f.events, `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", `install ${added}`, `uninstall ${added}`, "resume"]);
+  expect(f.git("rev-parse", "HEAD")).toBe(f.previous);
+  expect(readdirSync(path.join(f.root, "hosts"))).toEqual(["1"]);
 }, 60_000);
 
 test("a merge that outlasts the wait puts the update off", async () => {

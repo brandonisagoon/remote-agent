@@ -1,7 +1,7 @@
 import { chmodSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 
-import { HOST_PROTOCOL, readMessages, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../lib/agent-host.ts";
+import { PROTOCOLS, readMessages, sharedProtocol, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../lib/agent-host.ts";
 import type { AgentHost, ConfirmEventsRequest, StartTurnRequest } from "../../types/runtime/agent-host.ts";
 import type { HostStore } from "./store.ts";
 
@@ -46,7 +46,7 @@ export class HostSocketServer {
   }
 
   /** The last server's requests are all read first, so what this one is told is complete. */
-  async replace(connection: Connection): Promise<ToServer> {
+  async replace(connection: Connection, protocol: number): Promise<ToServer> {
     const last = this.connection;
     this.connection = connection;
     if (last) {
@@ -54,7 +54,7 @@ export class HostSocketServer {
       await last.closed;
       clearTimeout(timer);
     }
-    return { type: "hello", protocol: HOST_PROTOCOL, hostId: this.store.hostId, openTurns: this.store.openTurns() };
+    return { type: "hello", protocol, hostId: this.store.hostId, openTurns: this.store.openTurns() };
   }
 
   eventsAfter(number: number) {
@@ -134,10 +134,10 @@ class Connection {
       this.sendEvents();
     } else if (message.type === "request") {
       this.send(await this.server.handle(message.method, message.request));
-    } else if (message.protocols.includes(HOST_PROTOCOL)) {
-      this.send(await this.server.replace(this));
     } else {
-      this.send({ type: "refused", message: `The agent host speaks version ${HOST_PROTOCOL}, not ${message.protocols.join(" or ")}` });
+      const protocol = sharedProtocol(PROTOCOLS.host, message.protocols);
+      if (protocol !== undefined) return this.send(await this.server.replace(this, protocol));
+      this.send({ type: "refused", message: `The agent host speaks version ${PROTOCOLS.host.join(" or ")}, not ${message.protocols.join(" or ")}` });
     }
   }
 

@@ -48,6 +48,14 @@ export interface AgentHost {
   confirmEvents?(request: ConfirmEventsRequest): Promise<void>;
 }
 
+/** Only with hosts that can be replaced. An old one finishes its turns, then gives up its sessions one by one. */
+export interface AgentHostUpdate {
+  /** Sessions that must change to the new host once the turns they have are over. */
+  sessionsToHandOver(): string[];
+  /** Stops the session's agent in the old host. The new one resumes it with the next message. */
+  handOver(sessionId: string): Promise<void>;
+}
+
 interface HostRequest {
   /** The same when a request is sent again, so that the host does it once. */
   requestId: string;

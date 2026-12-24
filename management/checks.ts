@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import path from "node:path";
 
-import { agentHostFolder, agentHostIsRunning } from "../lib/agent-host.ts";
+import { agentHostFolder, agentHostIsRunning, currentAgentHost } from "../lib/agent-host.ts";
 import { configFilePath, readConfig, readServiceFile, type ServerConfig } from "../lib/config.ts";
 import { PROVIDERS } from "../lib/providers.ts";
 import { PROVIDER_IDS, type ProviderId } from "../types/runtime/index.ts";
@@ -116,7 +116,8 @@ async function serviceCheck(config: ServerConfig): Promise<CheckResult> {
 
 export async function agentHostCheck(config: ServerConfig): Promise<CheckResult> {
   const identity = { id: "agent-host", label: "Agent host" };
-  if (await agentHostIsRunning(agentHostFolder(config.installRoot))) return { ...identity, status: "ok", detail: agentHostLabel(config.serviceName) };
+  const id = currentAgentHost(config.installRoot);
+  if (await agentHostIsRunning(agentHostFolder(config.installRoot, id))) return { ...identity, status: "ok", detail: agentHostLabel(config.serviceName, id) };
   return { ...identity, status: "fail", detail: "not answering", remedy: `run: remote-agent restart, or check ${installLayout(config.installRoot).agentHostLog}` };
 }
 

@@ -53,6 +53,7 @@ import type {
 import type {
   AgentHost,
   AgentHostEvent,
+  AgentHostUpdate,
   HostSessionStatus,
   InputAnswer,
   OpenTurn,
@@ -122,6 +123,7 @@ type HostTurnEvent = Extract<AgentHostEvent, { kind: "turnStarted" | "update" | 
 const CLIENT_AWAY_MS = 10 * 60_000;
 
 const START_ATTEMPTS = 3;
+const HAND_OVER_RETRY_MS = 1_000;
 
 /** A turn the host was asked to run, until its result is saved. */
 interface HostTurn {
@@ -133,7 +135,7 @@ interface HostTurn {
 
 /** Decides what may run and keeps the records. The agents themselves run in the `AgentHost`. */
 export class AcpxSessionRuntime implements AgentSessionRuntime {
-  private readonly host: AgentHost;
+  private readonly host: AgentHost & Partial<AgentHostUpdate>;
   private shuttingDown = false;
   private readonly listeners = new Map<
     string,
@@ -165,7 +167,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       onPermissionRequest?: AgentPermissionInterceptor;
       /** MCP servers every session's harness spawns (e.g. remote-agent's own tools). */
       mcpServers?: McpServer[];
-      host?: AgentHost;
+      host?: AgentHost & Partial<AgentHostUpdate>;
       /** Turns the host didn't stop when the last server did. */
       openTurns?: OpenTurn[];
     } = {},
@@ -176,6 +178,26 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     const openTurns = options.openTurns ?? [];
     for (const sessionId of new Set(openTurns.map((turn) => turn.sessionId))) this.adoptTurns(sessionId, openTurns.filter((turn) => turn.sessionId === sessionId));
     this.host.subscribe((event) => this.receive(event));
+    for (const sessionId of this.host.sessionsToHandOver?.() ?? []) this.changeHost(sessionId);
+  }
+
+  /** After the turns that were open when this server started, and before any new one, which waits for it. */
+  private changeHost(sessionId: string): void {
+    const handOver = async () => {
+      let reported = false;
+      while (!this.shuttingDown) {
+        try {
+          return await this.host.handOver!(sessionId);
+        } catch (error) {
+          if (!reported) console.error(`Session ${sessionId} stays in its old agent host for now:`, error);
+          reported = true;
+          await Bun.sleep(HAND_OVER_RETRY_MS);
+        }
+      }
+    };
+    const chained = (this.turnChains.get(sessionId) ?? Promise.resolve()).then(handOver)
+      .finally(() => { if (this.turnChains.get(sessionId) === chained) this.turnChains.delete(sessionId); });
+    this.turnChains.set(sessionId, chained);
   }
 
   get turnsOutliveServer(): boolean {

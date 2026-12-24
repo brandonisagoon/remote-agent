@@ -25,6 +25,8 @@ model RuntimeSession {
   status              String
   latestConfigOptions Json?
   latestUsage         Json?
+  /// The agent host that has it. Null if it never ran in one.
+  hostId              String?
   recoveryDetail      String?
   closedAt            DateTime?
   createdAt           DateTime  @default(now())

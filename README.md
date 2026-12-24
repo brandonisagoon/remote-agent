@@ -347,7 +347,7 @@ Two files per repository:
 
 Set `machine.acpx.agentHost` to `true` to run agents in their own service, so that
 restarting or updating the server doesn't cut off their turns. It's off by default,
-macOS only, and not yet tested with Codex. Run `remote-agent restart` after changing it.
+macOS only. Run `remote-agent restart` after changing it.
 
 Configure via the GUI, the JSON (schemas:
 [app](remote-agent.config.schema.json),

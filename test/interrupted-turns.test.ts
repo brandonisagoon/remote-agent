@@ -176,7 +176,7 @@ function deployment(options: { typeError?: boolean; unhealthy?: boolean }) {
         if (args.includes("tsc") && options.typeError && version() === "target") throw new Error("error TS2322");
         return "";
       },
-      sync: syncTree, settle: async () => {}, pause: pauseServer, resume: resumeServer,
+      sync: syncTree, greet: async () => {}, settle: async () => {}, pause: pauseServer, resume: resumeServer,
       supervisor: () => ({
         install: async () => {}, uninstall: async () => {}, registered: async () => true,
         stop: () => server.stop(),

@@ -7,8 +7,9 @@ import { startInstructionDelivery } from "../apps/server/services/sessions/inbox
 import { recoverCrashedTurns } from "../apps/server/services/sessions/interrupted-turns.ts";
 import { createAcpxSessionRuntime } from "../apps/server/transports/acpx/index.ts";
 import { AgentHostClient } from "../apps/server/transports/agent-host/client.ts";
+import { AgentHosts } from "../apps/server/transports/agent-host/hosts.ts";
 import { agentHostFolder } from "../lib/agent-host.ts";
-import type { AgentHost } from "../types/runtime/agent-host.ts";
+import { uninstallTestHost } from "./agent-host.ts";
 import { testConfig } from "./config.ts";
 
 export interface AgentHostServerInput {
@@ -16,7 +17,9 @@ export interface AgentHostServerInput {
   databaseUrl: string;
   /** Right after sending `startTurn`, once the turn's start is saved, once the update with this number is
    * passed on, or once the turn's end is saved but not confirmed. */
-  crashAt?: "startTurn" | "started" | number | "finished";
+  crashAt?: "startTurn" | "started" | number | "finished"
+    /** While a session changes hosts: once the old one is asked to close its agent, once it did, and once that's saved. */
+    | "closing" | "closed" | "handedOver";
 }
 
 if (import.meta.main) {
@@ -31,9 +34,18 @@ if (import.meta.main) {
 
   const prisma = createPrismaClient(databaseUrl);
   await applyPragmas(prisma);
-  const client = await AgentHostClient.connect(agentHostFolder(directory));
-  const host = new Proxy<AgentHost>(client, { get: (target, name: keyof AgentHost) => {
-    if (name === "startTurn" && crashAt === "startTurn") return (request: Parameters<AgentHost["startTurn"]>[0]) => {
+  const { connect } = AgentHostClient;
+  // `forgetSession` is the step after closing the agent.
+  if (crashAt === "closed") AgentHostClient.connect = async (...args) => Object.assign(await connect.apply(AgentHostClient, args), { forgetSession: crash });
+  const client = await AgentHosts.connect(prisma, config, { uninstall: (id) => uninstallTestHost(agentHostFolder(directory, id)), awayMs: 5_000 });
+  const host = new Proxy(client, { get: (target, name: keyof AgentHosts) => {
+    if (name === "handOver") return async (sessionId: string) => {
+      const done = target.handOver(sessionId);
+      if (crashAt === "closing") setTimeout(crash);
+      await done;
+      if (crashAt === "handedOver") crash();
+    };
+    if (name === "startTurn" && crashAt === "startTurn") return (request: Parameters<AgentHosts["startTurn"]>[0]) => {
       void target.startTurn(request);
       crash();
     };

@@ -20,11 +20,15 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   keeps the records. They only talk through `AgentHost` (`types/runtime/agent-host.ts`), and
   everything that crosses it must survive JSON. They share a process unless
   `machine.acpx.agentHost` is on (macOS only, off by default). Then the host is its own service
-  (`apps/host/main.ts`, `<label>.host`) that the server reaches over `hosts/1/host.sock`
+  (`apps/host/main.ts`, `<label>.host`) that the server reaches over `hosts/<id>/host.sock`
   (`transports/agent-host/client.ts`), and turns go on while the server restarts or crashes.
   The host keeps a turn's events until the server has saved its end. A server that starts
   during a turn gets all of them again, so whatever an event changes must be safe to repeat.
   Questions for a client that's away wait 10 minutes for it to come back.
+  After an update there can be several hosts, each with its own copy of the app. New work goes to
+  the one that `hosts/current` names. `transports/agent-host/hosts.ts` moves each session there once its
+  turn is over, then removes the old host. A host takes a session in `owners.sqlite`
+  (`apps/host/session-owners.ts`) before it starts the agent, so no session has two.
 - **Desktop app** (electron-vite + React + Tailwind v4 + vanilla shadcn) — a
   pure control plane editing the config JSON. TanStack Router (hash history,
   code-based routes in `apps/desktop/renderer/src/router.tsx`) + TanStack
@@ -134,13 +138,15 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   With an agent host, only the host stopping cuts off a turn. If the host accepted a turn whose
   agent never got the message, it's sent again with a new turn ID (`currentAttempt`), because
   the host answers a repeated ID from what it saved. The host saves each running agent's processes
-  (`apps/host/agent-processes.ts`), and the session waits until a killed host's are gone.
+  (`apps/host/session-owners.ts`), and the session waits until a killed host's are gone.
 - **Updates** (`management/deploy.ts`) pause new turns (`management/pause.ts`), wait
   for merges and cleanups only, build while the other turns run, and restart.
   An agent asks for one with `request_update`, which returns straight away.
   With an agent host there's nothing to wait for, unless it's being turned off. `management/agent-host.ts`
-  installs or removes it to match the config, and otherwise leaves it running on its own copy of the
-  app, so an update doesn't change the host yet. After it's turned off, the server continues its open turns.
+  installs or removes it to match the config. If the host's code changed (`agentHostVersion`), it installs a new
+  host next to the old one while the server still runs, and the update fails if that doesn't answer. When you change the
+  messages in `lib/agent-host.ts`, add a version to `lib/agent-host-protocol.json` and keep the server speaking the one
+  before it, for hosts that are finishing turns. After it's turned off, the server continues its open turns.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
   delivery (`start-session` | `message-session`). Matched in the webhook

@@ -1,9 +1,10 @@
 import { Socket } from "node:net";
 
-import { agentHostSocket, AgentHostUnavailable, HOST_PROTOCOL, readMessages, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../../../lib/agent-host.ts";
+import { agentHostSocket, AgentHostUnavailable, PROTOCOLS, readMessages, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../../../lib/agent-host.ts";
 import type { AgentHost, AgentHostEvent, OpenTurn } from "../../../../types/runtime/agent-host.ts";
 
 const RETRY_MS = 250;
+const BROKEN_CHECK_MS = 500;
 /** launchd waits up to 10 seconds before it starts a host again. */
 const HOST_AWAY_MS = 20_000;
 /** Reads, and what someone is waiting for. These fail when the host stays away; everything else waits for it. */
@@ -127,7 +128,13 @@ export class AgentHostClient implements AgentHost {
       setTimeout(() => this.open(connected, refused, greeted ? 0 : failures + 1), RETRY_MS);
     });
     // Last, because Bun can report a missing socket before `connect` returns.
-    socket.connect(this.socketPath, () => socket.write(writeMessage({ type: "hello", protocols: [HOST_PROTOCOL] })));
+    socket.connect(this.socketPath, () => {
+      socket.write(writeMessage({ type: "hello", protocols: PROTOCOLS.server }));
+      // Bun 1.3 can miss that the host died when something is written just then. It reports no error and no close.
+      const check = setInterval(() => { if (!socket.writable && !this.closed) socket.destroy(); }, BROKEN_CHECK_MS);
+      check.unref();
+      socket.once("close", () => clearInterval(check));
+    });
   }
 
   private greet(socket: Socket, { hostId, openTurns }: Extract<ToServer, { type: "hello" }>): void {
