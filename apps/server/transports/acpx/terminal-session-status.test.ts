@@ -71,9 +71,9 @@ async function fixture(options: { cachedHandle?: boolean } = {}) {
     cancel: async () => {},
   };
   const runtime = createAcpxSessionRuntime(db.prisma, config);
-  (runtime as any).runtimes.set(ID, provider);
-  if (options.cachedHandle !== false) (runtime as any).handles.set(ID, handle);
-  const cached = () => ({ handle: (runtime as any).handles.has(ID), runtime: (runtime as any).runtimes.has(ID), executionDirectory: (runtime as any).executionDirectories.has(ID) });
+  (runtime as any).host.runtimes.set(ID, provider);
+  if (options.cachedHandle !== false) (runtime as any).host.handles.set(ID, handle);
+  const cached = () => ({ handle: (runtime as any).host.handles.has(ID), runtime: (runtime as any).host.runtimes.has(ID), executionDirectory: (runtime as any).host.executionDirectories.has(ID) });
 
   const start = async () => {
     const turn = runtime.startTurn({ sessionId: ID, text: "Do the work", requestId: "turn-1" });
@@ -240,21 +240,21 @@ test("a failed stop after a concurrent close keeps the started provider owned", 
   const turn = f.runtime.startTurn({ sessionId: ID, text: "Do the work" });
   await starting.entered.promise;
   await f.runtime.close(ID, "Owner closed the task"); // drops the runtime cache while the provider starts
-  expect((f.runtime as any).runtimes.has(ID)).toBe(false);
+  expect((f.runtime as any).host.runtimes.has(ID)).toBe(false);
   const closed = await f.row();
   starting.release.resolve();
   await turn.result;
   for await (const _ of turn.events) {}
   await (f.runtime as any).turnChains.get(ID);
-  expect((f.runtime as any).handles.get(ID)).toBe(f.ensured[0]);
-  expect((f.runtime as any).runtimes.get(ID)).toBe(f.provider);
+  expect((f.runtime as any).host.handles.get(ID)).toBe(f.ensured[0]);
+  expect((f.runtime as any).host.runtimes.get(ID)).toBe(f.provider);
   expect(await f.row()).toEqual(closed);
 });
 
 test("ensureSession refuses and stops the provider when its session closes during startup", async () => {
   const f = await fixture({ cachedHandle: false });
   let createdId = "";
-  (f.runtime as any).runtimeFor = (id: string) => { createdId = id; (f.runtime as any).runtimes.set(id, f.provider); return f.provider; };
+  (f.runtime as any).host.runtimeFor = (id: string) => { createdId = id; (f.runtime as any).host.runtimes.set(id, f.provider); return f.provider; };
   const starting = f.hold("ensureSession");
   const cwd = (await f.row()).cwd;
   const ensuring = f.runtime.ensureSession({ sessionKey: "fresh", agent: "codex", cwd, repositoryId: f.config.repository.id }).catch((error: Error) => error);
@@ -264,8 +264,8 @@ test("ensureSession refuses and stops the provider when its session closes durin
   starting.release.resolve();
   expect(String(await ensuring)).toContain("closed");
   expect(f.closes).toEqual([{ handle: f.ensured[0], discardPersistentState: false }]);
-  expect((f.runtime as any).handles.has(createdId)).toBe(false);
-  expect((f.runtime as any).runtimes.has(createdId)).toBe(false);
+  expect((f.runtime as any).host.handles.has(createdId)).toBe(false);
+  expect((f.runtime as any).host.runtimes.has(createdId)).toBe(false);
   expect(await db.prisma.runtimeSession.findUniqueOrThrow({ where: { id: createdId } })).toEqual(closed);
 });
 

@@ -15,6 +15,10 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   workflow engine, acpx sessions, own Prisma/SQLite store. Reads config once
   at boot; runs from the deployed copy under the install root, supervised by
   launchd (macOS) / a Task Scheduler logon task (Windows).
+- **Agent host** (`apps/host/agent-host.ts`) — runs the agents through acpx and owns
+  acpx's saved sessions. `transports/acpx/session-runtime.ts` decides what may run and
+  keeps the records. They share a process for now, but only talk through `AgentHost`
+  (`types/runtime/agent-host.ts`), and everything that crosses it must survive JSON.
 - **Desktop app** (electron-vite + React + Tailwind v4 + vanilla shadcn) — a
   pure control plane editing the config JSON. TanStack Router (hash history,
   code-based routes in `apps/desktop/renderer/src/router.tsx`) + TanStack
@@ -149,7 +153,7 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   `apps/cli` — the three artifacts, plus the standalone `apps/delta-acp`. The shared kernel at the repo root is
   deliberately small: `lib/` (config, skills, machines), `management/`,
   `types/` (+ `generated/`, `test-support/` as tooling).
-- The desktop app, CLI and delta-acp may import only `lib/`, `management/`, and
+- The desktop app, CLI, delta-acp and `apps/host` may import only `lib/`, `management/`, and
   `types/` — enforced by `test/contracts/app-boundaries.test.ts`.
   Everything under `apps/server` is server-only.
 

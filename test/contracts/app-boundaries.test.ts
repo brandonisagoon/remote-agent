@@ -77,6 +77,12 @@ describe("app dependency boundaries", () => {
     expect(violations("apps/cli")).toEqual([]);
   });
 
+  // The agent host becomes its own process, so it can't use the server's database or code.
+  test("the agent host only reaches the kernel", () => {
+    expect(violations("apps/host")).toEqual([]);
+    for (const file of tsFiles(path.join(ROOT, "apps/host"))) expect(readFileSync(file, "utf8")).not.toMatch(/prisma/i);
+  });
+
   test("delta-acp only reaches the kernel", () => {
     expect(violations("apps/delta-acp").filter((found) => !found.endsWith("-> package.json"))).toEqual([]);
   });

@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { AgentRuntimeSession } from "../../../../types/runtime/index.ts";
+import type { SavedSessionIdentity } from "../../types/runtime/agent-host.ts";
 
 // Read only the persisted acpx.session.v1 identity and conversation projection.
 // Nontext tool/media content remains opaque; none of it is executed or adopted.
@@ -18,7 +18,7 @@ const maximumBytes = 64 * 1024 * 1024;
 
 /** The normal acpx store.load() creates its state directory and hides corrupt
  * records as undefined. Closed history must do neither, and needs no cwd. */
-export async function readClosedSessionMessages(stateDir: string, session: AgentRuntimeSession): Promise<unknown[]> {
+export async function readClosedSessionMessages(stateDir: string, session: SavedSessionIdentity): Promise<unknown[]> {
   if (!session.acpxRecordId || !session.acpxSessionId) throw new Error("Saved session history identity is unavailable");
   const directory = path.resolve(stateDir, "sessions"), file = path.join(directory, `${encodeURIComponent(session.acpxRecordId)}.json`);
   let bytes: Buffer;
