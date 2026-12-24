@@ -17,6 +17,8 @@ export interface DeltaItem {
   kind: string;
   /** Not set on messages. */
   turn_id?: string | null;
+  /** In ms. An agent's item has the time its turn started. Older items may have none. */
+  created_at?: number | null;
   content: Record<string, unknown>;
 }
 

@@ -4,7 +4,7 @@ import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import { agentCommands } from "../../transports/acpx/session-runtime.ts";
-import { adoptDeltaThread, deltaThreadLink } from "../delta/threads.ts";
+import { adoptDeltaThread, deltaThreadLink, latestDeltaAppTurn } from "../delta/threads.ts";
 import { nativeLaunchControl } from "../launches/native-takeover.ts";
 import { closeSession } from "./close.ts";
 import { findSessionMirrorBySessionKey } from "./registry/session-mirror.ts";
@@ -83,7 +83,7 @@ async function link({ prisma, config, runtime, issue, threadId, worktreePath, br
   for (const session of others) await closeSession({ prisma, runtime, sessionId: session.id, reason: `${issue} moved to Delta thread ${threadId}` });
 
   if (existing) {
-    if (existing.cwd !== cwd) await move(runtime, existing.id, cwd);
+    if (existing.cwd !== cwd) await move(prisma, runtime, existing.id, cwd);
     await connectMirror(prisma, existing.id, threadId);
     return { sessionId: existing.id, created: false };
   }
@@ -117,9 +117,11 @@ async function assertBranch(cwd: string, branch: string): Promise<void> {
   if (stdout.trim() !== branch) throw new SessionLinkError(`${cwd} is on ${stdout.trim()}, not ${branch}`);
 }
 
-async function move(runtime: AgentSessionRuntime, sessionId: string, cwd: string): Promise<void> {
+async function move(prisma: PrismaClient, runtime: AgentSessionRuntime, sessionId: string, cwd: string): Promise<void> {
   if (!runtime.moveSession) throw new SessionLinkError("This runtime can't move a session to another folder");
-  if ((await runtime.getSession(sessionId))?.status === "active" || (runtime.observeSessionActivity?.(sessionId).state ?? "unknown") !== "unknown") {
+  // The thread's own agent may be the one asking, in a turn from the Delta app. That turn doesn't use the session.
+  const answering = (await runtime.getSession(sessionId))?.status === "active" && !(await latestDeltaAppTurn(prisma, sessionId))?.running;
+  if (answering || (runtime.observeSessionActivity?.(sessionId).state ?? "unknown") !== "unknown") {
     throw new SessionLinkError(`Session ${sessionId} is answering a message, so it can't change folder yet. Try again when it's done.`, sessionId);
   }
   await runtime.moveSession(sessionId, cwd);
