@@ -8,7 +8,7 @@ import { queueInstruction } from "../apps/server/services/sessions/inbox.ts";
 import { isResend } from "../apps/server/services/sessions/turn-ids.ts";
 import { AgentHostClient } from "../apps/server/transports/agent-host/client.ts";
 import { HostStore } from "../apps/host/store.ts";
-import { agentHostFolder, agentHostStore, type NumberedHostEvent } from "../lib/agent-host.ts";
+import { agentHostFolder, agentHostStore, agentProcessesFile, type NumberedHostEvent } from "../lib/agent-host.ts";
 import type { AgentHostServerInput } from "../test-support/agent-host-server.ts";
 import { startAgentHost } from "../test-support/agent-host.ts";
 import { createTestDatabase, type TestDatabase } from "../test-support/db.ts";
@@ -80,6 +80,10 @@ async function smallServers() {
       host = await startAgentHost({ ...paths, preload });
     },
     hostDied: () => host.exited,
+    savedProcesses(): unknown[] {
+      const file = agentProcessesFile(host.folder);
+      return existsSync(file) ? Object.values(JSON.parse(readFileSync(file, "utf8"))).flat() : [];
+    },
     /** Changes what the host saved while it's down. */
     async editStore(edit: (store: HostStore) => void) {
       await host.stop();
@@ -180,6 +184,19 @@ test.each(["stays", "dies too"])("a message that a host accepted but its agent n
   expect(executionRequestId).toMatch(/^first:retry:.*:resend$/);
   expect((await db.prisma.runtimeLifecycleEvent.findMany({ where: { requestId: executionRequestId!, phase: { not: "started" } } })).map(({ phase }) => phase)).toEqual(["completed"]);
   expect((await db.prisma.runtimeSession.findUniqueOrThrow({ where: { id: "one" } })).status).toBe("idle");
+}, LIMIT);
+
+test("a turn isn't continued while a process of the old agent is still alive", async () => {
+  const { serve, queue, replaceHost, prompts, state, directory, savedProcesses } = await smallServers();
+  serve();
+  await queue("first", "hang, outlived by a child");
+  // The agent and its child, and what that runs.
+  await until(() => savedProcesses().length > 1, "the child to be saved");
+  await replaceHost("SIGKILL");
+  await until(() => prompts().length > 1, "the turn to be continued");
+  expect(existsSync(path.join(directory, "gone"))).toBe(true);
+  await until(async () => await state("first") === "completed", "the continued turn");
+  expect(prompts()).toEqual(["hang, outlived by a child", isContinue]);
 }, LIMIT);
 
 test("two open turns of one session are both saved", async () => {

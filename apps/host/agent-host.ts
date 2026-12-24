@@ -38,10 +38,14 @@ import type {
   StartSessionRequest,
   StartTurnRequest,
 } from "../../types/runtime/agent-host.ts";
+import { agentHostFolder, agentProcessesFile } from "../../lib/agent-host.ts";
+import { AgentProcesses } from "./agent-processes.ts";
 import { readClosedSessionMessages } from "./closed-history.ts";
 
 /** Sessions run unattended, so a permission request nobody answers is approved. */
 const PERMISSION_WAIT_MS = 60_000;
+/** How long an agent waits for the last host's to be gone before it starts. */
+const EARLIER_AGENT_MS = 30_000;
 
 type Answer = AnswerQuestionRequest["answer"];
 type Question = Extract<AgentHostEvent, { kind: "question" }>;
@@ -87,6 +91,10 @@ function configOptionsFromStatus(value: unknown): SessionConfigOption[] {
   return Array.isArray(options) ? (options as SessionConfigOption[]) : [];
 }
 
+function isAlive(pid: number): boolean {
+  try { return process.kill(pid, 0); } catch { return false; }
+}
+
 function assertProviderStopped(record: AssertStoppedRequest["process"], activeSince?: number): void {
   // acpx records the actual ACP child PID from its agent lifecycle snapshot.
   // Only ESRCH proves absence; permission errors and PID reuse fail closed.
@@ -114,11 +122,32 @@ export class AcpxAgentHost implements AgentHost {
   private readonly executionDirectories = new Map<string, { original: string; execution: string }>();
   private readonly handles = new Map<string, AcpRuntimeHandle>();
   private readonly turns = new Map<string, AcpRuntimeTurn>();
+  /** By turn ID. */
+  private readonly runningSessions = new Map<string, string>();
   private readonly questions = new Map<string, (answer: Answer) => void>();
   private readonly listeners = new Set<(event: AgentHostEvent) => void>();
+  private readonly processes: AgentProcesses;
+  /** The first process of each running agent, by acpx record ID. */
+  private readonly firstProcesses = new Map<string, number>();
 
   constructor(private readonly options: { stateDir: string; installRoot: string }) {
     this.store = createRuntimeStore({ stateDir: options.stateDir });
+    this.processes = new AgentProcesses(agentProcessesFile(agentHostFolder(options.installRoot)));
+  }
+
+  /** For the next host, which can't find what this one leaves behind if it's killed. */
+  async saveProcesses(): Promise<void> {
+    const agents = new Map<string, number>();
+    for (const sessionId of this.runningSessions.values()) {
+      const recordId = this.handles.get(sessionId)?.acpxRecordId;
+      if (!recordId) continue;
+      const known = this.firstProcesses.get(recordId);
+      const first = known && isAlive(known) ? known : (await this.store.load(recordId))?.pid;
+      if (!first) continue;
+      this.firstProcesses.set(recordId, first);
+      agents.set(recordId, first);
+    }
+    if (agents.size) await this.processes.save(agents);
   }
 
   subscribe(listener: (event: AgentHostEvent) => void): () => void {
@@ -218,6 +247,8 @@ export class AcpxAgentHost implements AgentHost {
     }
     const existing = this.handles.get(sessionId);
     if (existing) return { ...handleIdentity(existing), started: false };
+    // acpx names the record after the session.
+    await this.untilStopped(EARLIER_AGENT_MS, () => this.processes.assertEarlierStopped(sessionId));
     const provider = this.runtimeFor(sessionId, request);
     const handle = await provider.ensureSession({
       sessionKey: sessionId,
@@ -298,8 +329,10 @@ export class AcpxAgentHost implements AgentHost {
         : {}),
     });
     this.turns.set(turnId, turn);
+    this.runningSessions.set(turnId, sessionId);
     void this.runTurn(turnId, sessionId, provider, handle, turn).then((result) => {
       this.turns.delete(turnId);
+      this.runningSessions.delete(turnId);
       this.emit({ kind: "turnFinished", sessionId, turnId, at: Date.now(), result });
     });
   }
@@ -367,9 +400,16 @@ export class AcpxAgentHost implements AgentHost {
   }
 
   async assertStopped({ process, activeSince, waitMs = 0 }: AssertStoppedRequest): Promise<void> {
+    await this.untilStopped(waitMs, async () => {
+      assertProviderStopped(process, activeSince);
+      await this.processes.assertEarlierStopped(process.acpxRecordId);
+    });
+  }
+
+  private async untilStopped(waitMs: number, assert: () => Promise<void>): Promise<void> {
     const deadline = Date.now() + waitMs;
     while (true) {
-      try { assertProviderStopped(process, activeSince); return; }
+      try { return await assert(); }
       catch (error) { if (Date.now() >= deadline) throw error; await new Promise(resolve => setTimeout(resolve, 20)); }
     }
   }

@@ -34,6 +34,7 @@ export function agentHostFolder(installRoot: string): string {
 }
 
 export const agentHostStore = (folder: string) => path.join(folder, "host.sqlite");
+export const agentProcessesFile = (folder: string) => path.join(folder, "agents.json");
 export const agentHostSocket = (folder: string) => path.join(folder, "host.sock");
 
 export function agentHostIsRunning(folder: string): Promise<boolean> {

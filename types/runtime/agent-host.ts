@@ -147,7 +147,7 @@ export interface ReadHistoryRequest extends HostRequest {
 }
 
 export interface AssertStoppedRequest extends HostRequest {
-  process: Pick<AcpSessionRecord, "pid" | "agentStartedAt" | "lastPromptAt" | "lastAgentExitAt">;
+  process: Pick<AcpSessionRecord, "acpxRecordId" | "pid" | "agentStartedAt" | "lastPromptAt" | "lastAgentExitAt">;
   /** Without a process ID, its recorded exit must be later than this (ms). */
   activeSince?: number;
   /** How long to give it to stop. */

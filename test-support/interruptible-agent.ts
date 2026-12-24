@@ -1,8 +1,9 @@
 /** An ACP agent whose turns can be cut off. `bun interruptible-agent.ts <directory>`.
  * Prompts are logged to prompts.jsonl there. It never finishes one that contains "hang", nor any
  * while a file called `hang` exists, but it does answer a cancel. "half" makes it say something before that,
- * and more once it's cancelled. "count to 9" streams the numbers slowly, "ask" waits for permission first, and
+ * and more once it's cancelled. "outlived" starts a process that ends four seconds after the agent and then creates `gone`. "count to 9" streams the numbers slowly, "ask" waits for permission first, and
  * "choose" for an answer from the client. */
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -43,6 +44,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (method !== "session/prompt") return send({ id, result: {} });
   const text = params.prompt.map((part: { text?: string }) => part.text ?? "").join("");
   appendFileSync(path.join(directory, "prompts.jsonl"), `${JSON.stringify({ sessionId, text })}\n`);
+  if (text.includes("outlived")) {
+    // In its own process group, like the commands Codex runs.
+    spawn("/bin/sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.1; done; sleep 4; touch "$0"`, path.join(directory, "gone")], { detached: true, stdio: "ignore" });
+  }
   const counting = /count to (\d+)/.exec(text);
   if (counting) return void count(id, Number(counting[1]));
   if (text.includes("ask")) {

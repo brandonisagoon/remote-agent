@@ -133,7 +133,8 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   Owner pause and closure win. A Delta turn isn't cut off: `/reattach` collects its answer.
   With an agent host, only the host stopping cuts off a turn. If the host accepted a turn whose
   agent never got the message, it's sent again with a new turn ID (`currentAttempt`), because
-  the host answers a repeated ID from what it saved.
+  the host answers a repeated ID from what it saved. The host saves each running agent's processes
+  (`apps/host/agent-processes.ts`), and the session waits until a killed host's are gone.
 - **Updates** (`management/deploy.ts`) pause new turns (`management/pause.ts`), wait
   for merges and cleanups only, build while the other turns run, and restart.
   An agent asks for one with `request_update`, which returns straight away.

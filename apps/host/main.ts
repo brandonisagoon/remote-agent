@@ -10,6 +10,7 @@ import { HostSocketServer } from "./socket-server.ts";
 import { HostStore } from "./store.ts";
 
 const PRUNE_MS = 60 * 60_000;
+const SAVE_PROCESSES_MS = 1_000;
 /** Uninstalling the service waits 10 seconds for it. */
 const STOP_MS = 8_000;
 
@@ -24,7 +25,14 @@ const store = new HostStore(agentHostStore(folder));
 store.interruptRunningTurns();
 store.prune();
 setInterval(() => store.prune(), PRUNE_MS);
-const server = new HostSocketServer(new AcpxAgentHost({ stateDir, installRoot }), store);
+const host = new AcpxAgentHost({ stateDir, installRoot });
+void (async () => {
+  while (true) {
+    await host.saveProcesses().catch((error) => console.error("Couldn't save which processes the agents run:", error));
+    await Bun.sleep(SAVE_PROCESSES_MS);
+  }
+})();
+const server = new HostSocketServer(host, store);
 await server.listen(agentHostSocket(folder));
 console.log(`agent host ${store.hostId} listening in ${folder}`);
 

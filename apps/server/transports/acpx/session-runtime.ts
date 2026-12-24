@@ -1133,8 +1133,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
   }
 
   private assertProviderStopped(record: AcpSessionRecord, options: { activeSince?: number; waitMs?: number } = {}): Promise<void> {
-    const { pid, agentStartedAt, lastPromptAt, lastAgentExitAt } = record;
-    return this.host.assertStopped({ requestId: randomUUID(), process: { pid, agentStartedAt, lastPromptAt, lastAgentExitAt }, ...options });
+    const { acpxRecordId, pid, agentStartedAt, lastPromptAt, lastAgentExitAt } = record;
+    return this.host.assertStopped({ requestId: randomUUID(), process: { acpxRecordId, pid, agentStartedAt, lastPromptAt, lastAgentExitAt }, ...options });
   }
 
   private ownedSessions(sessionIds?: string[]): Promise<OwnedSession[]> {
