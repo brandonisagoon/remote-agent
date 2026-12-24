@@ -5,6 +5,8 @@ import path from "node:path";
 
 import * as acp from "@agentclientprotocol/sdk";
 
+import { DeltaCli } from "./delta-cli.ts";
+
 const MAIN = path.join(import.meta.dir, "main.ts");
 const FAKE_DELTA = path.join(import.meta.dir, "../../test-support/fake-delta.ts");
 
@@ -281,6 +283,14 @@ describe("Delta unavailable", () => {
   test("signed out", async () => {
     writeFileSync(path.join(fake, "signed-out"), "");
     await expect(start().initialize()).rejects.toThrow("Delta is signed out");
+  });
+
+  test("not responding", async () => {
+    const hanging = path.join(root, "hanging-delta");
+    writeFileSync(hanging, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    const delta = new DeltaCli(hanging, { commandMs: 200, watchReadyMs: 200 });
+    await expect(delta.checkReady()).rejects.toThrow("Delta didn't answer `delta auth status`");
+    await expect(delta.watch("main-thread", new AbortController().signal).next()).rejects.toThrow("Delta didn't respond");
   });
 
   test("closed before a prompt", async () => {

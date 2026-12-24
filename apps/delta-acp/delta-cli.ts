@@ -1,7 +1,6 @@
 /** The only code that runs the Delta CLI. */
 
-const COMMAND_TIMEOUT_MS = 60_000;
-const WATCH_READY_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUTS = { commandMs: 60_000, watchReadyMs: 30_000 };
 
 export class DeltaError extends Error {
   constructor(
@@ -58,7 +57,10 @@ function parseError(stdout: string, stderr: string): DeltaError {
 }
 
 export class DeltaCli {
-  constructor(private readonly command: string) {}
+  constructor(
+    private readonly command: string,
+    private readonly timeouts = DEFAULT_TIMEOUTS,
+  ) {}
 
   /** Throws unless Delta is installed and signed in. */
   async checkReady(): Promise<void> {
@@ -93,7 +95,7 @@ export class DeltaCli {
     const readyTimer = setTimeout(() => {
       timedOut = true;
       child.kill();
-    }, WATCH_READY_TIMEOUT_MS);
+    }, this.timeouts.watchReadyMs);
 
     let lastLine = "";
     let failed = false;
@@ -125,7 +127,7 @@ export class DeltaCli {
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
-    }, COMMAND_TIMEOUT_MS);
+    }, this.timeouts.commandMs);
     const [exitCode, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),

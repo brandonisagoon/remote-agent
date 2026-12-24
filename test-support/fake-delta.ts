@@ -24,7 +24,6 @@ function fail(code: string, message: string, retryable = false, exitCode = 1): n
   process.exit(exitCode);
 }
 
-if (flag("hang")) await new Promise(() => setInterval(() => {}, 1000));
 if (flag("closed")) fail("app_unavailable", "could not reach the Delta app", true, 2);
 
 switch (command) {
@@ -105,6 +104,8 @@ switch (command) {
     print({ type: "presence", users: [] });
     writeFileSync(path.join(directory, "watch.pid"), String(process.pid));
     for (let seen = existing.length, size = -1; ; await Bun.sleep(5)) {
+      // The test is over; delta-acp may have been killed without stopping us.
+      if (!existsSync(directory)) process.exit(0);
       if (flag("closed")) fail("session_ended", "the Delta app closed", true, 2);
       const now = existsSync(eventsFile) ? statSync(eventsFile).size : 0;
       if (now === size) continue;
