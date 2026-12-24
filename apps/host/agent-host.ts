@@ -171,6 +171,7 @@ export class AcpxAgentHost implements AgentHost {
   /** Undefined once `signal` aborts or `waitMs` is over. After `waitMs` the server isn't told, because
    * whatever it was saving should still finish. */
   private ask(question: DistributiveOmit<Question, "kind" | "questionId" | "at">, signal: AbortSignal, waitMs?: number): Promise<Answer | undefined> {
+    if (signal.aborted) return Promise.resolve(undefined);
     const questionId = randomUUID();
     return new Promise((resolve) => {
       const settle = (answer?: Answer) => {
