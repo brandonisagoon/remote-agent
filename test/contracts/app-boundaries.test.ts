@@ -76,4 +76,8 @@ describe("app dependency boundaries", () => {
   test("the CLI only reaches the kernel", () => {
     expect(violations("apps/cli")).toEqual([]);
   });
+
+  test("delta-acp only reaches the kernel", () => {
+    expect(violations("apps/delta-acp").filter((found) => !found.endsWith("-> package.json"))).toEqual([]);
+  });
 });
