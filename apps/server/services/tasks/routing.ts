@@ -45,6 +45,10 @@ export async function resolvePlacementTask(prisma: PrismaClient, placement: Task
   return result.task.id;
 }
 
+export function linearDeliveryRequestKey(connectionId: string, deliveryId: string) {
+  return `linear:${connectionId}:${deliveryId}`;
+}
+
 /** Signature, freshness and the owner filter must pass before this is called. */
 export async function routeLinearDelivery(input: { prisma: PrismaClient; config: ServerConfig; webhookId: string; connectionId: string; repositoryId: string; deliveryId: string; webhook: Record<string, any> }) {
   const { prisma, config, webhook } = input;
@@ -55,7 +59,7 @@ export async function routeLinearDelivery(input: { prisma: PrismaClient; config:
   const existing = await prisma.taskPlacement.findUnique({ where: { sourceKey } });
   const placement = existing ?? await placeTask(prisma, config, { sourceKey, repositoryId: input.repositoryId, machineId: config.routing?.connectionHosts[input.connectionId] ?? config.machine });
   if (placement.repositoryId !== input.repositoryId) throw new Error("Issue repository changed; existing placement is preserved");
-  const delivery = await queueRoutedRequest(prisma, { placementId: placement.id, requestKey: `linear:${input.connectionId}:${input.deliveryId}`, kind: "linear", payload: { webhookId: input.webhookId, deliveryId: input.deliveryId, webhook } });
+  const delivery = await queueRoutedRequest(prisma, { placementId: placement.id, requestKey: linearDeliveryRequestKey(input.connectionId, input.deliveryId), kind: "linear", payload: { webhookId: input.webhookId, deliveryId: input.deliveryId, webhook } });
   return { placement, delivery };
 }
 

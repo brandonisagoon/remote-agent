@@ -27,6 +27,7 @@ const runtimeDirectories = [
   "20260901170000_multi_repo_session_metadata",
   "20260905153520_workflow_provenance",
   "20260906154113_generalize_provider_vocabulary",
+  "20261224002539_linear_catch_up",
 ];
 
 function statements(directory: string): string[] {
