@@ -16,7 +16,7 @@ import { isolatedServer } from "../test-support/isolated-server.ts";
 const LIMIT = 60_000;
 const support = path.resolve(import.meta.dir, "../test-support");
 const cleanups: Array<() => unknown> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); }, LIMIT);
 
 const lines = (file: string) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 const promptsIn = (directory: string) => lines(path.join(directory, "prompts.jsonl")).map(({ text }) => text as string);
@@ -180,7 +180,11 @@ async function wholeServer() {
   const save = () => writeFileSync(server.configFile, JSON.stringify(config));
   save();
   const host = await startAgentHost({ installRoot: config.machine.installation.root, acpxStateDir: config.machine.acpx.stateDir });
-  cleanups.push(() => host.stop());
+  cleanups.push(async () => {
+    // First, or it waits three seconds for the host.
+    await server.stop();
+    await host.stop();
+  });
   await server.start();
   await server.db.prisma.runtimeSession.create({ data: {
     id: "one", scopeKey: "one", agentCommand: "codex", repositoryId: "fixture", machineId: "isolated-workflow", role: "primary", lifecycle: "persistent", cwd: path.join(server.root, "repo"), status: "idle",
