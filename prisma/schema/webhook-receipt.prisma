@@ -15,6 +15,10 @@ model WebhookReceipt {
   commentId    String?
   status       String
   detail       String?
+  /// The provider change itself, whichever delivery carried it.
+  changeKey    String?
+  /// How recent a version of the changed item this receipt covers.
+  changedAt    DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -23,5 +27,6 @@ model WebhookReceipt {
 
   @@index([resourceId])
   @@index([createdAt])
+  @@index([webhookId, changeKey])
   @@unique([webhookId, deliveryId])
 }
