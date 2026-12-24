@@ -79,7 +79,7 @@ test("the actual Prisma file adapter records queries and BEGIN/COMMIT/ROLLBACK w
     const events = result.stderr.trim().split("\n").map((line) => JSON.parse(line));
     const starts = events.filter((event) => event.phase === "start");
     expect(starts.length).toBeGreaterThanOrEqual(8);
-    for (const sql of ["BEGIN DEFERRED", "COMMIT", "ROLLBACK"]) {
+    for (const sql of ["BEGIN IMMEDIATE", "COMMIT", "ROLLBACK"]) {
       expect(starts.some((event) => event.fingerprint === createHash("sha256").update(sql).digest("hex"))).toBe(true);
     }
     expect(events.filter((event) => event.phase === "finish")).toHaveLength(starts.length);
