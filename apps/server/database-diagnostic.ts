@@ -56,10 +56,38 @@ export function createDatabaseDiagnostic(
 
 let diagnostic: ReturnType<typeof createDatabaseDiagnostic> | undefined;
 
+/** libSQL leaves a statement open when SQLite refuses it because another process has the lock. The connection then stays
+ * on its old snapshot, and all later writes fail. Only closing the connection clears that, so it's replaced, but never
+ * during a transaction. */
+function replaceWhenRefused(client: Client): void {
+  const execute = client.execute.bind(client) as (statement: InStatement, args?: InArgs) => ReturnType<Client["execute"]>;
+  let inTransaction = false, refused = false;
+  const replace = async () => {
+    const settings = await Promise.all(["busy_timeout", "foreign_keys"].map(async (name) => `PRAGMA ${name} = ${(await execute(`PRAGMA ${name}`)).rows[0]![0]}`));
+    client.reconnect();
+    for (const setting of settings) await execute(setting);
+    refused = false;
+  };
+  client.execute = async (statement: InStatement, args?: InArgs) => {
+    try {
+      const result = await execute(statement, args);
+      if (statement === "BEGIN IMMEDIATE") inTransaction = true;
+      if (statement === "COMMIT" || statement === "ROLLBACK") inTransaction = false;
+      return result;
+    } catch (error) {
+      refused ||= (error as { code?: string }).code === "SQLITE_BUSY";
+      throw error;
+    } finally {
+      if (refused && !inTransaction) await replace();
+    }
+  };
+}
+
 /** The pinned file adapter uses this client for queries and transaction control. */
 export class DiagnosticPrismaLibSql extends PrismaLibSql {
   override createClient(config: Config): Client {
     const client = super.createClient(config);
+    if (client.protocol === "file") replaceWhenRefused(client);
     const seconds = process.env.REMOTE_AGENT_DB_DIAGNOSTIC_SECONDS;
     if (!seconds || !/^[1-9]\d{0,2}$/.test(seconds) || Number(seconds) > 300) return client;
     const run = diagnostic ??= createDatabaseDiagnostic(seconds);
