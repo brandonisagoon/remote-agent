@@ -1,4 +1,5 @@
-export type { ProviderId } from "./provider.ts";
+export { PROVIDER_IDS, ProviderIdSchema, RouterProviderIdSchema, storedProviderId } from "./provider.ts";
+export type { ProviderId, RouterProviderId } from "./provider.ts";
 export type {
   AgentElicitationHandler,
   AgentPermissionDecision,

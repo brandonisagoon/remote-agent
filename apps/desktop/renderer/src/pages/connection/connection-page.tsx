@@ -36,19 +36,36 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@renderer/components/ui/select.tsx";
+import { StatusDot } from "@renderer/components/status-dot.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@renderer/components/ui/tooltip.tsx";
 import { PROVIDER_LABELS } from "@renderer/lib/sidebar-items.ts";
+import { checksQueryOptions } from "@renderer/lib/queries/checks.ts";
 import { providerModelsQueryOptions } from "@renderer/lib/queries/provider-models.ts";
 import type { Mutate } from "@renderer/lib/types.ts";
+import { RouterProviderIdSchema, type ProviderId, type RouterProviderId } from "../../../../../../types/runtime/index.ts";
 
 /** Live model options scanned from the installed provider binary (main
     process), so upgrading the CLI updates the list. Falls back to a curated
     set; the JSON accepts any string either way. */
-function useProviderModels(providerId: string, currentModel: string | null): string[] {
+function useProviderModels(providerId: ProviderId, currentModel: string | null): string[] {
   const { host } = useHost();
   const { data: models = [] } = useQuery(providerModelsQueryOptions(host.id, providerId));
   if (currentModel && !models.includes(currentModel)) return [currentModel, ...models];
   return models;
+}
+
+function ProviderStatus() {
+  const { host } = useHost();
+  const { data: checks = [] } = useQuery(checksQueryOptions(host.id));
+  return checks.filter((check) => check.id.startsWith("provider-")).map((check) => (
+    <div key={check.id} className="flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <div className="text-sm">{check.label}</div>
+        <div className="text-muted-foreground truncate text-xs">{check.remedy ?? check.detail}</div>
+      </div>
+      <StatusDot status={check.status} label={check.status === "ok" ? "Ready" : "Attention"} />
+    </div>
+  ));
 }
 
 export function ConnectionPage({ id, value, mutate }: { id: string; value: ServiceFile; mutate: Mutate }) {
@@ -73,6 +90,7 @@ export function ConnectionPage({ id, value, mutate }: { id: string; value: Servi
       >
         <SettingsCard>
           <MachineScopeEditor connectionId={id} value={value} mutate={mutate} />
+          <ProviderStatus />
         </SettingsCard>
       </SettingsSection>
       <SettingsSection
@@ -141,14 +159,15 @@ export function ConnectionPage({ id, value, mutate }: { id: string; value: Servi
             <Label>Provider</Label>
             <Select
               value={connection.router.providerId}
-              onValueChange={(next) => mutate((file) => { file.connections[id]!.router.providerId = next as "codex" | "claude"; })}
+              onValueChange={(next) => mutate((file) => { file.connections[id]!.router.providerId = next as RouterProviderId; })}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="codex">{PROVIDER_LABELS["codex"]}</SelectItem>
-                <SelectItem value="claude">{PROVIDER_LABELS["claude"]}</SelectItem>
+                {RouterProviderIdSchema.options.map((providerId) => (
+                  <SelectItem key={providerId} value={providerId}>{PROVIDER_LABELS[providerId]}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
             {!(connection.router.providerId in value.providers) && (

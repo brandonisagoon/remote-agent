@@ -1,6 +1,7 @@
 import type { ConfigDocument } from "../../lib/config-file.ts";
 import type { RepoConfigDocument } from "../../lib/config-file.ts";
 import type { CheckResult } from "../../management/checks.ts";
+import type { ProviderId } from "../../types/runtime/index.ts";
 import type { SkillsCheck } from "../../lib/skills/check.ts";
 import type { DetectedEditor } from "./main/editor-detect.ts";
 import type { ManagementResult } from "../../management/service.ts";
@@ -26,7 +27,7 @@ export interface DesktopApi {
     onAction(callback: (payload:
       | { action: "add-repository" }
       | { action: "add-connection" }
-      | { action: "add-provider"; providerId: "codex" | "claude" }
+      | { action: "add-provider"; providerId: ProviderId }
     ) => void): () => void;
   };
   editors: { detect(): Promise<DetectedEditor[]> };
@@ -49,7 +50,7 @@ export interface HostDesktopApi {
   };
   provider: {
     /** Model ids advertised by the installed provider binary (with fallback). */
-    models(providerId: string): Promise<string[]>;
+    models(providerId: ProviderId): Promise<string[]>;
   };
   config: {
     path(): Promise<string>;

@@ -154,6 +154,18 @@ test("a same-provider continuation exits plan mode and selects the execution mod
   expect(f.calls).toEqual(["provider:claude", "model:opus", "mode:default"]);
 });
 
+test("a continuation on Delta gives it the model when it starts, not as a session setting", async () => {
+  const f = await fixture();
+  const switched: unknown[][] = [];
+  const switchAgent = f.runtime.switchAgent;
+  f.runtime.switchAgent = async (...args) => { switched.push(args); return switchAgent(...args); };
+  await continuePlanningSession({ ...f.input, workflow: { ...f.input.workflow, providerId: "delta", model: "anthropic/claude-opus-5" } });
+  await f.settle();
+  expect(switched).toEqual([[f.session.id, "delta", "anthropic/claude-opus-5"]]);
+  expect(f.calls).toEqual(["provider:delta"]);
+  expect(f.runtime.sentMessages).toHaveLength(1);
+});
+
 test("concurrent and later reactions produce one execution instruction", async () => {
   const f = await fixture();
   const outcomes = await Promise.all([continuePlanningSession(f.input), continuePlanningSession(f.input)]);

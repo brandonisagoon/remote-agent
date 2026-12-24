@@ -27,7 +27,8 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 - **CLI** (`remote-agent`) — thin commander skin over `management/`.
 - **`apps/delta-acp`** — standalone ACP agent that runs sessions as Delta threads
   through the Delta CLI. Usable by any ACP client; it imports nothing from the
-  server. See `apps/delta-acp/README.md`.
+  server. See `apps/delta-acp/README.md`. The server runs it as the `delta` provider and
+  saves each session's thread as a resource link (`services/delta/threads.ts`).
 - **`management/`** — the platform layer shared by CLI and GUI:
   provisioning, self-updating deploy with rollback, the doctor checklist
   (`checks.ts` — single source for CLI doctor AND the GUI status tables),
@@ -131,7 +132,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 
 ## Vocabulary (enforced across JSON, code, and UI)
 
-- **provider** (codex | claude) — never "harness". Frozen carve-outs:
+- **provider** (codex | claude | delta) — never "harness". The list is
+  `types/runtime/provider.ts`; every difference between providers is an entry in
+  `lib/providers.ts`, not an `if`. Frozen carve-outs:
   skill-composer's own `harnesses` API; the `harness` JSON field key in the
   `/api/launches` and `/api/session-events` request bodies (wire contracts
   with repo hooks — internal identifiers around them still say provider);

@@ -14,7 +14,9 @@ bun apps/delta-acp/main.ts [--delta-cli PATH] [--state-dir DIR] [--model provide
 | `--model` | `DELTA_ACP_MODEL` | Delta's own default |
 | `--organization` | `DELTA_ACP_ORGANIZATION` | the one selected in Delta |
 
-To try it in Remote Agent, set `providers.claude.command` to `["bun", "<checkout>/apps/delta-acp/main.ts"]`.
+Remote Agent runs it as the `delta` provider: add `"delta": {}` to `providers` in its config. It sets the state
+folder to `<install root>/delta-acp` and reads each session's `threadId` from there, so don't pass `--state-dir`
+in `providers.delta.command`.
 
 ## Two threads for each session
 

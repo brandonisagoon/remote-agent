@@ -1,3 +1,4 @@
+import { ProviderIdSchema } from "../../../../types/runtime/index.ts";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../../middleware/context.ts";
@@ -9,7 +10,7 @@ import { getSourceIssueForWorkflow } from "../../integrations/linear/session-sto
 
 export const taskRoutingRoutes = new Hono<AppEnv>();
 const Key = z.string().min(1).max(200);
-const Launch = z.object({ requestKey: Key, machineId: MachineSchema, repositoryId: Key, branchName: z.string().refine(isSafeBranchName), prompt: z.string().min(1).max(100_000), provider: z.enum(["codex", "claude"]).default("codex") }).strict();
+const Launch = z.object({ requestKey: Key, machineId: MachineSchema, repositoryId: Key, branchName: z.string().refine(isSafeBranchName), prompt: z.string().min(1).max(100_000), provider: ProviderIdSchema.default("codex") }).strict();
 
 taskRoutingRoutes.get("/source-task", async (c) => {
   const connectionId = c.req.query("connectionId"), issueId = c.req.query("issueId"), repositoryId = c.req.query("repositoryId");

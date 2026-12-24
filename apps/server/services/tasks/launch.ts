@@ -1,7 +1,7 @@
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 import { getRepositoryConfig } from "../../../../lib/config.ts";
-import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
+import type { AgentSessionRuntime, ProviderId } from "../../../../types/runtime/index.ts";
 import { spawnAgentThread } from "../launches/spawn.ts";
 import { beginTask } from "./store.ts";
 import { getActiveToolingRelease } from "./tooling-releases.ts";
@@ -9,7 +9,7 @@ import { prepareTaskPrompt } from "./preparation.ts";
 import { provisionTaskWorktree } from "./provision.ts";
 import { createHash } from "node:crypto";
 
-type LaunchInput = { config: ServerConfig; prisma: PrismaClient; runtime: AgentSessionRuntime; requestKey: string; repositoryId: string; branchName: string; prompt: string; provider: "codex" | "claude" };
+type LaunchInput = { config: ServerConfig; prisma: PrismaClient; runtime: AgentSessionRuntime; requestKey: string; repositoryId: string; branchName: string; prompt: string; provider: ProviderId };
 const pending = new Map<string, { fingerprint: string; promise: ReturnType<typeof performLaunch> }>();
 
 export async function launchTask(input: LaunchInput) {

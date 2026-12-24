@@ -277,7 +277,7 @@ installer can do for you:
   app's team access too. Avoid enabling a second app-level webhook for the same
   events. Expose only the webhook path through the tunnel; keep the control
   API, browser and previews private.
-- **Provider CLIs.** Install and authenticate `codex` and/or `claude`
+- **Provider CLIs.** Install and authenticate `codex`, `claude` and/or Delta
   yourself; they are your identity and subscription, never installed for
   you. Their presence enables the matching provider.
 

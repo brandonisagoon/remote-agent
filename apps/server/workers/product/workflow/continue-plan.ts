@@ -1,5 +1,7 @@
 import type { WorkflowConfig } from "../../../../../lib/config.ts";
+import { PROVIDERS } from "../../../../../lib/providers.ts";
 import { composeForPrompt } from "../../../../../lib/skills/compose.ts";
+import type { ProviderId } from "../../../../../types/runtime/index.ts";
 import type { WorkerContext, WorkerResult } from "../../../../../types/dispatcher/index.ts";
 import { deliverInstructions } from "../../../services/sessions/inbox.ts";
 import { taskForSession } from "../../../services/tasks/store.ts";
@@ -88,7 +90,7 @@ export async function continuePlanningSession(input: {
     // them rather than replaying it on a different provider after config drift.
     const recorded = previous ? await prisma.runtimeMetadataEvent.findFirst({ where: {
       runtimeSessionId: session.id, action: "workflow-continuation", key: instructionId }, orderBy: { sequence: "asc" } }) : null;
-    const original = recorded?.value ? JSON.parse(recorded.value) as { provider?: "codex" | "claude"; model?: string | null; tooling?: { releaseId?: string; generation?: number; revision?: string } | null } : null;
+    const original = recorded?.value ? JSON.parse(recorded.value) as { provider?: ProviderId; model?: string | null; tooling?: { releaseId?: string; generation?: number; revision?: string } | null } : null;
     const provider = original?.provider ?? workflow.providerId ?? config.acp.providerId;
     const model = original ? original.model ?? null : workflow.model;
     // A new continuation is an independent preparation boundary. A retry
@@ -134,8 +136,8 @@ export async function continuePlanningSession(input: {
         source: `worker:${context.runId}`,
       } });
     }
-    const ready = await runtime.switchAgent(session.id, provider);
-    if (model) {
+    const ready = await runtime.switchAgent(session.id, provider, model ?? undefined);
+    if (model && !PROVIDERS[provider].bundledAgent) {
       const option = ready.configOptions.find((entry) => entry.category === "model" || entry.id === "model");
       if (!option) throw new Error(`Provider ${provider} does not expose a model setting`);
       const updated = await runtime.setConfigOption(session.id, option.id, model);
@@ -143,7 +145,8 @@ export async function continuePlanningSession(input: {
         throw new Error(`Provider did not accept workflow model ${model}`);
       }
     }
-    if (provider === "claude") await runtime.setMode(session.id, "default");
+    const { execute } = PROVIDERS[provider].modes;
+    if (execute) await runtime.setMode(session.id, execute);
     await prisma.$transaction(async (tx) => {
       if (task) {
         const available = await tx.remoteTask.updateMany({ where: {

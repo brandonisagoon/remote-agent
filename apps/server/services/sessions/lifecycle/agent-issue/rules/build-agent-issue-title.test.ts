@@ -34,4 +34,10 @@ describe("buildAgentIssueTitle", () => {
       ),
     ).toBe("CUBE-2600 · Delegate · Codex · a1b2c3d4");
   });
+
+  test("uses the Delta harness label", () => {
+    expect(buildAgentIssueTitle({ ...runtime, harness: "delta" }, "CUBE-2600")).toBe(
+      "CUBE-2600 · Primary · Delta · a1b2c3d4",
+    );
+  });
 });

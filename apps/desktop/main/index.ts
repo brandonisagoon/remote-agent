@@ -26,6 +26,8 @@ import {
 } from "../../../management/service.ts";
 import { runChecks } from "../../../management/checks.ts";
 import { REPO_CONFIG_FILE } from "../../../lib/config.ts";
+import { PROVIDERS } from "../../../lib/providers.ts";
+import { PROVIDER_IDS, type ProviderId } from "../../../types/runtime/index.ts";
 import os from "node:os";
 import { scopedConfigFile } from "../../../lib/config-scope.ts";
 import { checkSkills } from "../../../lib/skills/check.ts";
@@ -214,7 +216,7 @@ function registerIpc(file: string): void {
   handle("config:reveal", () => shell.showItemInFolder(desktopConfigPath()));
   handle("keybindings:get", () => readKeybindings(keybindingsPath(file)));
   handle("tunnel:info", (_event, name: string) => tunnelInfo(name));
-  handle("provider:models", (_event, providerId: string) => {
+  handle("provider:models", (_event, providerId: ProviderId) => {
     const document = readConfigDocument(desktopConfigPath());
     const agents = document.valid ? document.value.providers : {};
     return listProviderModels(providerId, agents);
@@ -394,10 +396,9 @@ function buildApplicationMenu(bindingsFile: string): void {
         },
         {
           label: "Add Provider",
-          submenu: [
-            { label: "Codex", click: () => send({ action: "add-provider", providerId: "codex" }) },
-            { label: "Claude Code", click: () => send({ action: "add-provider", providerId: "claude" }) },
-          ],
+          submenu: PROVIDER_IDS.map((providerId) => ({
+            label: PROVIDERS[providerId].label, click: () => send({ action: "add-provider", providerId }),
+          })),
         },
         { type: "separator" },
         { role: "close" },

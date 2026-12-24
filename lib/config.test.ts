@@ -216,6 +216,23 @@ describe("readConfig", () => {
     repo.workflows.plan.providerId = "codex";
     writeRepoConfig("repository", repo);
     expect(() => readConfig()).toThrow("plan capture requires the claude provider");
+
+    repo.workflows.plan.providerId = "delta";
+    writeRepoConfig("repository", repo);
+    expect(() => readConfig()).toThrow("delta has no plan mode");
+  });
+
+  test("configures Delta as a provider, but not as the session router", () => {
+    const value: any = serviceFile();
+    value.machine.acp = { providerId: "delta" };
+    value.providers = { codex: {}, delta: { command: ["delta-acp", "--organization", "org"] } };
+    writeConfig(value);
+    expect(readConfig().acp.providerId).toBe("delta");
+    expect(readConfig().acpxAgentCommands).toEqual({ delta: ["delta-acp", "--organization", "org"] });
+
+    value.connections["linear-main"].router = { providerId: "delta" };
+    writeConfig(value);
+    expect(() => readConfig()).toThrow();
   });
 
   test("rejects the legacy fleet-shaped config with migration guidance", () => {

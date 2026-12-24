@@ -1,5 +1,6 @@
 import type { PrismaClient, RemoteTask } from "../../../../generated/prisma/client.ts";
 import type { RepositoryConfig } from "../../../../lib/config.ts";
+import type { ProviderId } from "../../../../types/runtime/index.ts";
 import type { ToolingReleaseRecord } from "../../../../types/tooling-release.ts";
 import { composeForPrompt, withToolingInstructions } from "../../../../lib/skills/compose.ts";
 import { prepareTooling } from "./tooling.ts";
@@ -22,7 +23,7 @@ export class TaskPreparationUnavailable extends Error {
     tooling must not turn an otherwise recoverable launch into a dead end. */
 export async function prepareTaskPrompt(input: {
   prisma: PrismaClient; task: RemoteTask; repository: RepositoryConfig;
-  installRoot: string; worktreePath: string; provider: "codex" | "claude";
+  installRoot: string; worktreePath: string; provider: ProviderId;
   seed: string; compose?: typeof composeForPrompt;
   /** The selection the task was pinned from. Its already prepared immutable
    * checkout is used as-is; preparation never reinstalls a release. */

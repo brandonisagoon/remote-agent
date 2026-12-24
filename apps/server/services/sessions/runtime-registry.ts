@@ -9,7 +9,9 @@ import type {
   AgentRuntimeStatus,
   AgentRuntimeUsage,
   EnsureAgentSessionInput,
+  ProviderId,
 } from "../../../../types/runtime/index.ts";
+import { storedProviderId } from "../../../../types/runtime/index.ts";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import { Prisma } from "../../../../generated/prisma/client.ts";
 import type { ResolvedSessionLabel } from "./session-metadata.ts";
@@ -31,10 +33,6 @@ function status(value: string): AgentRuntimeStatus {
     value === "closed"
   ) return value;
   return "error";
-}
-
-function agent(value: string): "codex" | "claude" {
-  return value === "claude" ? "claude" : "codex";
 }
 
 export function runtimeScopeKey(input: {
@@ -66,7 +64,7 @@ export function toAgentRuntimeSession(row: NonNullable<RuntimeRow>): AgentRuntim
     acpxRecordId: row.acpxRecordId,
     acpxSessionId: row.acpxSessionId,
     agentSessionId: row.agentSessionId,
-    agent: agent(row.agentCommand),
+    agent: storedProviderId(row.agentCommand),
     repositoryId: row.repositoryId,
     machineId: row.machineId,
     role: row.role,
@@ -270,7 +268,7 @@ export async function updateRuntimeSessionState(
 
 export async function prepareRuntimeAgentSwitch(
   prisma: PrismaClient,
-  input: { id: string; agent: "codex" | "claude" },
+  input: { id: string; agent: ProviderId },
 ): Promise<AgentRuntimeSession> {
   // Switching providers restarts an open session only. A closure (including
   // a legacy idle row with closedAt) is never cleared here.

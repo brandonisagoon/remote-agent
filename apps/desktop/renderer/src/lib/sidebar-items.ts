@@ -1,9 +1,12 @@
 import { useParams } from "@tanstack/react-router";
 import type { useNavigate } from "@tanstack/react-router";
 import { useHost, useHostDirectory } from "./host-context.tsx";
+import { PROVIDERS } from "../../../../../lib/providers.ts";
 import { machineSidebarItems } from "../../../../../lib/desktop-navigation.ts";
 
-export const PROVIDER_LABELS: Record<string, string> = { codex: "Codex", claude: "Claude Code" };
+export const PROVIDER_LABELS: Record<string, string> = Object.fromEntries(
+  Object.entries(PROVIDERS).map(([id, { label }]) => [id, label]),
+);
 export type SidebarItem = ReturnType<typeof machineSidebarItems>[number];
 
 /** Pointer and keyboard navigation share the same complete machine directory. */

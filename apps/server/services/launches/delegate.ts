@@ -4,13 +4,14 @@ import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type {
   AgentRuntimeSession,
   AgentSessionRuntime,
+  ProviderId,
 } from "../../../../types/runtime/index.ts";
 import { queueInstruction } from "../sessions/inbox.ts";
 
 export interface DelegateSessionInput {
   parentSessionId: string;
   prompt: string;
-  provider?: "codex" | "claude";
+  provider?: ProviderId;
   model?: string;
   name?: string;
   cwd?: string;
@@ -37,6 +38,8 @@ export async function delegateSession(
     where: {
       runtimeSessionId: parent.id,
       endedAt: null,
+      // The child gets its own Delta thread.
+      provider: { not: "delta" },
       // Threads stay with the session that owns them; issue/connection
       // membership carries down.
       resourceType: { not: "comment-thread" },
