@@ -177,6 +177,7 @@ function connection(
     async sessionUpdate(notification: acp.SessionNotification) {
       updates.push(notification);
     },
+    signal: new AbortController().signal,
     async createElicitation(request: acp.CreateElicitationRequest) {
       if (!options.elicit) throw new Error("elicitation unsupported");
       return options.elicit(request);
