@@ -14,6 +14,9 @@ import { startControlSocket } from "./control-socket.ts";
 import { startDeltaThreadWatchers } from "./services/delta/thread-watcher.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
 import { recoverCrashedTurns } from "./services/sessions/interrupted-turns.ts";
+import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
+import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
+import { startLinearCatchUp } from "./integrations/linear/catch-up.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
 
 // Durable tooling selections are read before policy resolution, so restart
@@ -50,6 +53,7 @@ const stopProjection = startRuntimeEventProjection({
 const app = createApp({ config, agentRuntime, prisma });
 const localApp = createApp({ config, agentRuntime, prisma, trustLocal: true });
 const stopComputeCollection = startComputeCollection({ prisma, config, runtime: agentRuntime });
+const stopCloseCleanup = startCloseCleanup({ prisma, config, runtime: agentRuntime });
 const stopPlacementDelivery = startPlacementDelivery(prisma, routingRequest(config, (request) => localApp.fetch(request)));
 
 const server = Bun.serve({
@@ -64,6 +68,13 @@ const controlSocket = await startControlSocket({
   app: localApp,
 });
 
+const stopLinearCatchUp = startLinearCatchUp({
+  prisma,
+  config,
+  agentRuntime,
+  healthy: async () => (await localApp.request("/health")).ok,
+});
+
 console.log(`remote-agent listening on http://${config.hostname}:${config.port}`);
 
 // Close the database explicitly on shutdown so WAL checkpoints flush rather
@@ -73,6 +84,10 @@ async function shutdown(signal: string): Promise<void> {
   stopInstructionDelivery();
   stopPlacementDelivery();
   await stopDeltaThreadWatchers();
+  const cleanupStopped = stopCloseCleanup();
+  await stopRepositoryCommands();
+  await cleanupStopped;
+  await stopLinearCatchUp();
   await stopComputeCollection();
   await stopProjection();
   await controlSocket.close();

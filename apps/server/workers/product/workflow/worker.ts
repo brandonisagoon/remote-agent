@@ -130,7 +130,7 @@ async function taskLaunchBlocker(prisma: PrismaClient, scope: {
 const launching = new Set<string>();
 
 /** A later owner trigger retries a launch that failed before dispatch: the
- * same issue, scope, workflow and branch, a recorded worktree, no primary,
+ * same issue, scope, workflow and branch, a recorded or repository-owned worktree, no primary,
  * and an original worker run that ended failed. It never adopts paused,
  * closed, running or native-owned work, or picks between several. */
 async function failedLaunchForRetry(prisma: PrismaClient, scope: {
@@ -138,7 +138,7 @@ async function failedLaunchForRetry(prisma: PrismaClient, scope: {
 }, workflowId: string, branchName: string): Promise<{ task: { id: string; requestKey: string }; originalTrigger?: string } | { conflict: string } | null> {
   const { requestKey, ...family } = scope;
   const candidates = await prisma.remoteTask.findMany({ where: { ...family, branchName, requestKey: { not: requestKey },
-    phase: "blocked", ownerPaused: false, primarySessionId: null, worktreePath: { not: null } } });
+    phase: "blocked", ownerPaused: false, primarySessionId: null, OR: [{ worktreePath: { not: null } }, { worktreeFromCommand: true }] } });
   const runs = await prisma.workerRun.findMany({ where: { id: { in: candidates.map((task) => task.requestKey) }, workerKey: `product.workflow:${workflowId}`, status: "failed" } });
   const failed = candidates.filter((task) => runs.some((run) => run.id === task.requestKey));
   if (!failed.length) return null;
@@ -346,7 +346,7 @@ export function createWorkflowWorker(
         "--quiet",
         `refs/heads/${branchName}`,
       ]);
-      if (branchResult.ok && !task?.worktreePath) {
+      if (branchResult.ok && !task?.worktreePath && !task?.worktreeFromCommand) {
         // Never overwrite an owner pause or closure saved since the blocker check.
         if (task) await context.prisma.remoteTask.updateMany({ where: { id: task.id, ownerPaused: false, phase: { not: "closed" } },
           data: { phase: "blocked", recoveryDetail: `Branch already exists outside this task: ${branchName}` } });

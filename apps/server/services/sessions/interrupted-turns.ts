@@ -83,7 +83,9 @@ async function continueTurn(prisma: PrismaClient, runtime: AgentSessionRuntime, 
     await prisma.interruptedTurn.update({ where: { id: row.id }, data: { state: "dismissed" } });
     return;
   }
-  await runtime.reconcileInterruptedSession?.(session.id);
+  // A linked thread has a session ID before its agent first starts here. Without a record, it never did.
+  const neverStarted = session.acpxSessionId && !session.acpxRecordId;
+  if (!neverStarted) await runtime.reconcileInterruptedSession?.(session.id);
 
   const started = events[0]?.occurredAt;
   const isDelta = session.agentCommand === "delta";

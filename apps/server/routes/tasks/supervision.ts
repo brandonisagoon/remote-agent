@@ -5,6 +5,7 @@ import { TASK_READ_DEADLINE_MS, taskRequest } from "../../middleware/request-lif
 import { preparationStage } from "../../services/tasks/preparation-diagnostics.ts";
 import { CleanupOperation, assertPreparedCleanup, hasPreparedCleanup } from "../../services/tasks/cleanup-lifecycle.ts";
 import { automaticCleanupTurn } from "../../services/tasks/cleanup-inbox.ts";
+import { closeTaskSessions } from "../../services/tasks/close-sessions.ts";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../../middleware/context.ts";
@@ -148,14 +149,7 @@ taskSupervisionRoutes.post("/:taskId/automation", async (c) => {
       }
       await tx.remoteTask.update({ where: { id: task.id }, data: { phase: "closed", recoveryDetail: "Agent closed. Resource cleanup is a separate operation; inspect retained resources." } });
     });
-    if (task.worktreePath) {
-      const sessions = await runtime.listSessions({ cwd: task.worktreePath });
-      for (const session of sessions) {
-        if (session.cwd !== task.worktreePath || session.repositoryId !== task.repositoryId || session.machineId !== task.machineId) continue;
-        if (session.status !== "closed") await runtime.close(session.id, "Owner closed task; code, history and retained previews are preserved");
-        await prisma.runtimeInstruction.updateMany({ where: { sessionId: session.id, state: "queued" }, data: { state: "cancelled", detail: "Task closed by owner" } });
-      }
-    }
+    await closeTaskSessions(prisma, runtime, task, { reason: "Owner closed task; code, history and retained previews are preserved", cancelled: "Task closed by owner" });
     return c.json({ task: taskResponse(await prisma.remoteTask.findUnique({ where: { id: task.id }, include: { resources: true } })) });
   } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
 });

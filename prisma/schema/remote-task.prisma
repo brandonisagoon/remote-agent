@@ -10,6 +10,8 @@ model RemoteTask {
   branchName         String
   baseCommit         String?
   worktreePath       String?  @unique
+  /// The repository's worktreeCommand owns this worktree; never remove it with Git.
+  worktreeFromCommand Boolean @default(false)
   toolingRoot        String
   toolingRevision    String
   pinnedToolingRoot  String?
@@ -21,6 +23,7 @@ model RemoteTask {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   resources          RemoteTaskResource[]
+  closeCleanup       CloseCleanup?
 
   @@index([repositoryId, phase])
   @@index([machineId, phase])
@@ -43,4 +46,23 @@ model RemoteTaskResource {
 
   @@unique([taskId, key])
   @@index([state, expiresAt])
+}
+
+/// A closed issue's env waiting for the repository's cleanupOnClose command.
+/// queued → done | stopped (reopened, superseded or setting removed), or
+/// queued → reporting → failed once the retries are used up.
+model CloseCleanup {
+  taskId      String     @id
+  issueId     String
+  /// When Linear reported the close; an older or repeated delivery is ignored.
+  requestedAt DateTime
+  state       String     @default("queued")
+  attempts    Int        @default(0)
+  nextRunAt   DateTime   @default(now())
+  detail      String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  task        RemoteTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@index([state, nextRunAt])
 }

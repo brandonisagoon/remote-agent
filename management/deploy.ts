@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, rmdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmdirSync, statSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,6 +79,11 @@ export async function deploy(options: { force?: boolean } = {}): Promise<DeployO
   };
 
   if (!acquireLock(layout, log)) return "already-running";
+  const lock = path.join(layout.state, "deploy.lock");
+  // Waiting for merges and building can together take longer than a stale lock's age.
+  const keepingLock = setInterval(() => {
+    try { utimesSync(lock, new Date(), new Date()); } catch { /* Taken over, so there's nothing to keep. */ }
+  }, 60_000);
   try {
     return await deployLocked({
       config,
@@ -99,8 +104,9 @@ export async function deploy(options: { force?: boolean } = {}): Promise<DeployO
       log,
     }, options.force ?? false);
   } finally {
+    clearInterval(keepingLock);
     try {
-      rmdirSync(path.join(layout.state, "deploy.lock"));
+      rmdirSync(lock);
     } catch {
       // Already released (e.g. a stale-lock takeover race); nothing to do.
     }

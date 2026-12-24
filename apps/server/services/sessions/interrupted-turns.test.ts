@@ -60,6 +60,21 @@ test("a message the agent never got is sent as it was", async () => {
   expect(await db.prisma.interruptedTurn.count()).toBe(0);
 });
 
+test("a linked thread whose agent was still starting gets its first message again", async () => {
+  const runtime = createFakeAgentRuntime([{ id: "one" }]);
+  runtime.turnWasSent = async () => false;
+  runtime.reconcileInterruptedSession = async () => { throw new Error("Provider process identity is unavailable"); };
+  await addSession("one");
+  await db.prisma.runtimeSession.update({ where: { id: "one" }, data: { agentCommand: "delta", acpxSessionId: "linked" } });
+  await db.prisma.runtimeInstruction.create({ data: { id: "work", sessionId: "one", text: "original", state: "dispatching" } });
+  await recoverCrashedTurns(db.prisma);
+  await continueInterruptedTurns(db.prisma, runtime, config);
+  await deliverInstructions(db.prisma, runtime);
+  await Bun.sleep(50);
+  expect(runtime.sentMessages).toMatchObject([{ requestId: "work", text: "original" }]);
+  expect(await db.prisma.interruptedTurn.count()).toBe(0);
+});
+
 test("a turn whose agent may still be running waits, and holds the queue", async () => {
   const runtime = createFakeAgentRuntime([{ id: "one" }]);
   let alive = true;
