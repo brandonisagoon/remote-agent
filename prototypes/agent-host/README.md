@@ -62,7 +62,7 @@ One JSON object per line. Every request has a `requestId` and is resent until it
 
 ## Not tested
 
-Any Codex turn. Questions open for longer than 90 s. Input questions from a real agent. Power loss. Two sessions on one host. Real turns longer than about 45 s. The Claude runs came before the `busy_timeout` fix, which doesn't change how events are handled.
+Any Codex turn. Questions open for longer than 90 s. Input questions from a real agent. Power loss. Two sessions on one host. Real turns longer than about 45 s. The Claude and no-reader runs came before the `busy_timeout` fix, which doesn't change how events are handled.
 
 ## Running it
 
