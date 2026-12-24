@@ -71,7 +71,7 @@ export async function deliverMessageControls(prisma: PrismaClient, runtime: Agen
       let claimed = false;
       try {
         const result = runtime.steer ? await runtime.steer({ sessionId: session.id, requestId: control.id, targetRequestId: activity.requestId,
-          text: instruction.text + sourceReplyInstructions(message.id), beforeSend: async () => {
+          text: instruction.text + sourceReplyInstructions(message.id, session.agent), beforeSend: async () => {
             const accepted = await prisma.$transaction(async (tx) => {
             const current = await tx.runtimeSession.findUnique({ where: { id: session.id } });
             const currentTask = await tx.remoteTask.findUnique({ where: { worktreePath: session.cwd } });

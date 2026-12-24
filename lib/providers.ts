@@ -9,6 +9,8 @@ export interface ProviderProfile {
   adapter: string;
   /** Set when the adapter is ours rather than one acpx knows. It is told these through its environment. */
   bundledAgent: { entry: string; modelVariable: string; stateDirVariable: string } | null;
+  /** Whether its sessions get the server's MCP tools, such as `reply_to_source`. */
+  serverTools: boolean;
   /** The provider's own CLI, which the user installs and signs in to. */
   cli: { command: string; pathVariable?: string; authStatus?: string[] };
   models: { fallback: string[]; pattern: { match: RegExp; exclude: RegExp } | null };
@@ -26,6 +28,7 @@ export const PROVIDERS: Record<ProviderId, ProviderProfile> = {
     icon: "openai",
     adapter: "codex-acp",
     bundledAgent: null,
+    serverTools: true,
     cli: { command: "codex" },
     models: {
       fallback: [
@@ -50,6 +53,7 @@ export const PROVIDERS: Record<ProviderId, ProviderProfile> = {
     icon: "claudecode",
     adapter: "claude-agent-acp",
     bundledAgent: null,
+    serverTools: true,
     cli: { command: "claude" },
     models: {
       fallback: ["claude-fable-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"],
@@ -71,6 +75,8 @@ export const PROVIDERS: Record<ProviderId, ProviderProfile> = {
       modelVariable: "DELTA_ACP_MODEL",
       stateDirVariable: "DELTA_ACP_STATE_DIR",
     },
+    // Delta starts the agent itself, with its own MCP servers.
+    serverTools: false,
     cli: {
       command: "/Applications/Delta.app/Contents/MacOS/delta",
       pathVariable: "DELTA_CLI",

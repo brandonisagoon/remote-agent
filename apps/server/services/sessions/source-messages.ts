@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PrismaClient, Prisma } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
+import { PROVIDERS } from "../../../../lib/providers.ts";
 import type { AgentSessionRuntime, AgentRuntimeLifecycleEvent } from "../../../../types/runtime/index.ts";
+import type { ProviderId } from "../../../../types/runtime/provider.ts";
 
 export type SourceMessageStore = Pick<PrismaClient, "runtimeSourceMessage" | "runtimeInstruction">;
 
@@ -31,7 +33,10 @@ export async function recordSourceMessage(store: SourceMessageStore, input: Sour
   return row;
 }
 
-export function sourceReplyInstructions(id: string) {
+export function sourceReplyInstructions(id: string, agent: ProviderId) {
+  if (!PROVIDERS[agent].serverTools) {
+    return `\n\n[Reply context ${id}] This is a comment on the issue. Your final message is posted as the reply to it, so answer here and don't post the reply yourself.`;
+  }
   return `\n\n[Reply context ${id}] Answer this comment with reply_to_source using sourceMessageId "${id}". Use read_reply_context with the same ID to inspect its original parent/evidence. The server retains the original thread. publish_issue_update is for a separate intentional task update.`;
 }
 
