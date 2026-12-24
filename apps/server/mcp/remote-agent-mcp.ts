@@ -2,6 +2,7 @@
 // child of the harness (acpx passes it via the ACP mcpServers list); calls
 // back into the server over the control socket. Identity comes from the
 // session's environment, injected by the server at launch.
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { PROVIDER_IDS } from "../../../types/runtime/index.ts";
 import { TaskPublication } from "../services/sessions/task-publication.ts";
@@ -17,19 +18,44 @@ if (!sessionId || !socketPath) {
 
 type Json = Record<string, unknown>;
 
+/** Long enough for an update that fails and rebuilds the old version. */
+const GIVE_UP_MS = 10 * 60_000;
+const RETRY_MS = { first: 250, longest: 5_000 };
+
+/** Waits for the server while it restarts. A write may have happened before its reply was lost, so every
+ * write here has to be safe to repeat: it sets something, or has a requestKey. */
 async function call(method: string, route: string, body?: Json): Promise<Json> {
-  const response = await fetch(`http://remote-agent${route}`, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-    // Bun: route the request over the unix socket instead of the network.
-    unix: socketPath,
-  } as RequestInit & { unix: string });
-  const json = (await response.json().catch(() => ({}))) as Json;
-  if (!response.ok) {
-    throw new Error(typeof json.error === "string" ? json.error : `HTTP ${response.status}`);
+  const giveUpAt = Date.now() + GIVE_UP_MS;
+  for (let wait = RETRY_MS.first; ; wait = Math.min(wait * 2, RETRY_MS.longest)) {
+    let response: Response, text: string;
+    try {
+      response = await fetch(`http://remote-agent${route}`, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+        // Bun: route the request over the unix socket instead of the network.
+        unix: socketPath,
+      } as RequestInit & { unix: string });
+      text = await response.text();
+    } catch (error) {
+      if (Date.now() + wait > giveUpAt) throw new Error("The Remote Agent server can't be reached, so this may not have happened. Try again later.", { cause: error });
+      await Bun.sleep(wait);
+      continue;
+    }
+    const json = parseJson(text);
+    if (!response.ok) {
+      throw new Error(typeof json.error === "string" ? json.error : `HTTP ${response.status}`);
+    }
+    return json;
   }
-  return json;
+}
+
+function parseJson(text: string): Json {
+  try {
+    return JSON.parse(text) as Json;
+  } catch {
+    return {};
+  }
 }
 
 const TOOLS = [
@@ -122,7 +148,7 @@ async function callTool(name: string, args: Json): Promise<Json> {
   if (name === "publish_plan") return call("PUT", `/api/sessions/${sessionId}/plan`, args);
   if (name === "publish_issue_update") return call("POST", `/api/sessions/${sessionId}/issue-update`, args);
   if (name === "delegate_session") {
-    return call("POST", `/api/sessions/${sessionId}/delegate`, args);
+    return call("POST", `/api/sessions/${sessionId}/delegate`, { ...args, requestKey: randomUUID() });
   }
   if (name === "inspect_delegates") return call("GET", `/api/sessions/${sessionId}/delegates${typeof args.sessionId === "string" ? `?delegateId=${encodeURIComponent(args.sessionId)}` : ""}`);
   if (name === "instruct_delegate") {
