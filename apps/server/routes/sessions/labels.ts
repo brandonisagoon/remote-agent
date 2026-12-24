@@ -77,7 +77,7 @@ routes.post("/:sessionId/close", async (c) => {
     ? body.reason.trim()
     : "Closed by operator";
   const sessionId = c.req.param("sessionId");
-  const closed = await closeSession(c.get("prisma"), c.get("agentRuntime"), sessionId, reason);
+  const closed = await closeSession({ prisma: c.get("prisma"), runtime: c.get("agentRuntime"), sessionId, reason });
   if (closed === null) return c.json({ error: "Session not found" }, 404);
   return c.json({ sessionId, closed });
 });

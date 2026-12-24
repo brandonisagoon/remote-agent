@@ -33,7 +33,7 @@ const store = new SessionStore(
 
 if (values.adopt) {
   try {
-    const { sessionId, threadId } = await adoptThread(delta, store, values.adopt, path.resolve(values.cwd ?? "."));
+    const { sessionId, threadId } = await adoptThread({ delta, store, thread: values.adopt, cwd: path.resolve(values.cwd ?? ".") });
     console.log(JSON.stringify({ sessionId, threadId }));
     process.exit(0);
   } catch (error) {
