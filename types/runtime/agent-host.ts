@@ -43,7 +43,8 @@ export interface AgentHost {
   /** Throws unless the process in a saved record is proven to have stopped. */
   assertStopped(request: AssertStoppedRequest): Promise<void>;
   subscribe(listener: (event: AgentHostEvent) => void): () => void;
-  /** Only in a host that outlives the server. It keeps each event, and sends it to the next server, until it's confirmed. */
+  /** Only in a host that outlives the server. It keeps each event, and sends it to the next server, until it's confirmed.
+   * Confirming the end of a turn confirms all of it, so a server that starts during one gets the turn from its start. */
   confirmEvents?(request: ConfirmEventsRequest): Promise<void>;
 }
 

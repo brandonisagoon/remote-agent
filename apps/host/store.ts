@@ -21,7 +21,8 @@ export class HostStore {
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS host (id TEXT PRIMARY KEY);
       -- AUTOINCREMENT, or SQLite reuses the numbers of deleted events.
-      CREATE TABLE IF NOT EXISTS events (number INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (number INTEGER PRIMARY KEY AUTOINCREMENT, turnId TEXT, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS events_turn ON events (turnId);
       -- A turn stays until the server has confirmed the event that finished it.
       CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, sessionId TEXT NOT NULL, finishedBy INTEGER);
       CREATE TABLE IF NOT EXISTS replies (requestId TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL);
@@ -58,7 +59,7 @@ export class HostStore {
 
   addEvent(event: AgentHostEvent): void {
     this.db.transaction(() => {
-      const { lastInsertRowid } = this.db.query("INSERT INTO events (body) VALUES (?)").run(JSON.stringify(event));
+      const { lastInsertRowid } = this.db.query("INSERT INTO events (turnId, body) VALUES (?, ?)").run("turnId" in event ? event.turnId : null, JSON.stringify(event));
       if (event.kind === "turnFinished") this.db.query("UPDATE turns SET finishedBy = ? WHERE id = ?").run(lastInsertRowid, event.turnId);
     })();
   }
@@ -68,10 +69,11 @@ export class HostStore {
     return rows.map((row) => ({ ...(JSON.parse(row.body) as AgentHostEvent), number: row.number }));
   }
 
+  /** The end of a turn stands for all of its events. */
   confirm(numbers: number[]): void {
     this.db.transaction(() => {
       for (const number of numbers) {
-        this.db.query("DELETE FROM events WHERE number = ?").run(number);
+        this.db.query("DELETE FROM events WHERE number = ? OR turnId = (SELECT id FROM turns WHERE finishedBy = ?)").run(number, number);
         this.db.query("DELETE FROM turns WHERE finishedBy = ?").run(number);
       }
     })();

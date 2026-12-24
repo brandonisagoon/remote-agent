@@ -22,8 +22,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   `machine.acpx.agentHost` is on (macOS only, off by default). Then the host is its own service
   (`apps/host/main.ts`, `<label>.host`) that the server reaches over `hosts/1/host.sock`
   (`transports/agent-host/client.ts`), and turns go on while the server restarts or crashes.
-  The host keeps each event until the server confirms it, which it does once the event's
-  effects are saved. An event can arrive twice, so whatever it changes must be safe to repeat.
+  The host keeps a turn's events until the server has saved its end. A server that starts
+  during a turn gets all of them again, so whatever an event changes must be safe to repeat.
+  Questions for a client that's away wait 10 minutes for it to come back.
 - **Desktop app** (electron-vite + React + Tailwind v4 + vanilla shadcn) — a
   pure control plane editing the config JSON. TanStack Router (hash history,
   code-based routes in `apps/desktop/renderer/src/router.tsx`) + TanStack
@@ -104,6 +105,12 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   issue's `## Implementation Plan` section (spliced in place), transitions
   the issue to `thenState` only after the write succeeds, then defers to
   approve-all. Failures log and defer — never block the turn. Claude only.
+- **Editor bridge** (`apps/server/acp/`) — `bun run acp` pipes ACP between an
+  editor and the server's socket. `ReconnectingServer` reconnects when the server
+  restarts and sends cut-off requests again. A resent prompt says which updates it
+  already has (`_meta.remoteAgentReceived`), and `TurnFollower` sends only the
+  rest, including the turn a restart continued it with. That relies on update IDs
+  being `<turn ID>:<place in the turn>`.
 - **Session tools + control socket** (`apps/server/mcp/`,
   `apps/server/control-socket.ts`) — every session's harness spawns the
   `remote-agent` stdio MCP server (registered via acpx `mcpServers`); it
@@ -112,7 +119,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   routes over `controlIpcPath` (`createApp({ trustLocal: true })`, socket
   mode 0600, no bearer). Identity comes from `REMOTE_AGENT_SESSION_ID` /
   `REMOTE_AGENT_SOCKET`, injected into every session's env by
-  `sessionEnvironment`. `delegateSession` copies the parent's non-thread
+  `sessionEnvironment`. The tools wait for a server that is restarting and repeat
+  the call, so every write they make must be safe to repeat: it sets a value
+  or carries a `requestKey`. `delegateSession` copies the parent's non-thread
   resource links, sets `spawned-by`, role `delegate`, lifecycle `one-shot`.
   Opt-in `notifyParent` workers are persistent and use the durable inbox
   for initial instructions, follow-ups and terminal results to the parent.

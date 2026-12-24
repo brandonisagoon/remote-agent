@@ -138,6 +138,8 @@ export interface AgentSessionRuntime {
   resumeTurns?(): void;
   /** Agents run in their own host, so a restart doesn't cut off their turns. */
   readonly turnsOutliveServer?: boolean;
+  /** Asks a client that came back during a turn, instead of the one that started it. */
+  rejoinTurn?(sessionId: string, requestId: string, onElicitation: AgentElicitationHandler): void;
   /** Whether the provider was given this turn's prompt. */
   turnWasSent?(sessionId: string, requestId: string): Promise<boolean>;
   listSessions(input?: {
@@ -193,6 +195,7 @@ export interface AgentSessionRuntime {
   shutdown(): Promise<void>;
 }
 
+/** Rejects if the client left without answering. */
 export type AgentElicitationHandler = (
   request: CreateElicitationRequest,
   context: { signal: AbortSignal },

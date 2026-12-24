@@ -115,6 +115,9 @@ function deferred<T>(): Deferred<T> {
 type HostQuestion = Extract<AgentHostEvent, { kind: "question" }>;
 type HostTurnEvent = Extract<AgentHostEvent, { kind: "turnStarted" | "update" | "turnFinished" }>;
 
+/** How long a question waits for a client that lost its connection. The editor bridge gives up after this too. */
+const CLIENT_AWAY_MS = 10 * 60_000;
+
 /** A turn the host was asked to run, until its result is saved. */
 interface HostTurn {
   requestId: string;
@@ -192,6 +195,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       const answer = event.questionKind === "permission"
         ? await this.interceptPermissionRequest(event, asked.signal)
         : await this.askClient(event, asked.signal);
+      // The next server asks again.
+      if (this.shuttingDown && this.turnsOutliveServer) return;
       await this.host.answerQuestion({ requestId: randomUUID(), questionId: event.questionId, answer });
       this.confirm(event);
     } finally { this.questions.delete(event.questionId); }
@@ -201,12 +206,25 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
    * allows open-ended actions; anything but accept/decline degrades to cancel. */
   private async askClient(event: Extract<HostQuestion, { questionKind: "input" }>, signal: AbortSignal): Promise<InputAnswer> {
     const turn = this.activeTurns.get(event.sessionId);
-    try {
-      const response = turn?.requestId === event.turnId ? await turn.onElicitation?.(event.question, { signal }) : undefined;
-      if (response?.action === "accept") return { action: "accept", content: (response.content ?? null) as Record<string, unknown> | null };
-      if (response?.action === "decline") return { action: "decline" };
-    } catch {}
+    while (turn?.requestId === event.turnId) {
+      const ask = turn.onElicitation;
+      try {
+        const response = await ask?.(event.question, { signal });
+        if (response?.action === "accept") return { action: "accept", content: (response.content ?? null) as Record<string, unknown> | null };
+        if (response?.action === "decline") return { action: "decline" };
+        if (response) break;
+      } catch {}
+      if (!this.turnsOutliveServer) break;
+      const until = Date.now() + CLIENT_AWAY_MS;
+      while (turn.onElicitation === ask && !signal.aborted && !this.shuttingDown && Date.now() < until) await Bun.sleep(250);
+      if (turn.onElicitation === ask) break;
+    }
     return { action: "cancel" };
+  }
+
+  rejoinTurn(sessionId: string, requestId: string, onElicitation: AgentElicitationHandler): void {
+    const turn = this.activeTurns.get(sessionId);
+    if (this.turnsOutliveServer && turn?.requestId === requestId) turn.onElicitation = onElicitation;
   }
 
   /** Interception is observational; a broken OR HANGING interceptor must
@@ -503,8 +521,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
   }
 
   /** Saves and passes on what happens in a turn that the host is running, until it's over. A server that starts
-   * during one gets the events the last server didn't confirm, some of them for the second time. Saving is keyed
-   * by the turn, so that changes nothing. */
+   * during one gets all of its events again, for clients that missed some. Saving is keyed by the turn, so
+   * saving them twice changes nothing. */
   private async followTurn({ session, turn, settle, show }: {
     session: Pick<AgentRuntimeSession, "id" | "agent">;
     turn: HostTurn;
@@ -529,7 +547,6 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
             createdAt: event.at,
             phase: "started",
           });
-          this.confirm(event);
           continue;
         }
         if (event.kind === "update") {
@@ -544,7 +561,6 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
           };
           show?.(projected);
           await this.emit(projected);
-          this.confirm(event);
           continue;
         }
         const result = event.result.status === "interrupted" && this.cancelledTurns.has(requestId)

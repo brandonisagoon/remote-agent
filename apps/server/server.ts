@@ -46,7 +46,7 @@ const agentRuntime = createAcpxSessionRuntime(prisma, config, {
   host: agentHost,
   openTurns: agentHost?.openTurns,
 });
-const acpIpcServer = await startAcpIpcServer({ config, runtime: agentRuntime });
+const acpIpcServer = await startAcpIpcServer({ config, runtime: agentRuntime, prisma });
 const stopDeltaThreadWatchers = startDeltaThreadWatchers({ prisma, config, runtime: agentRuntime });
 const stopInstructionDelivery = startInstructionDelivery(prisma, agentRuntime, config);
 // Drains the lifecycle journal into Linear (mirror state, checkpoint

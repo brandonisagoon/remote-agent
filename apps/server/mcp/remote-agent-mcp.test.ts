@@ -72,10 +72,47 @@ describe("remote-agent MCP server", () => {
         expect(content.isError).toBeUndefined();
         expect(JSON.parse(content.content[0]!.text)).toMatchObject({ sessionId: "runtime-9" });
         expect(seen).toEqual([
-          { method: "POST", url: "/api/sessions/session-7/delegate", body: { prompt: "Research auth", name: "research" } },
+          { method: "POST", url: "/api/sessions/session-7/delegate", body: { prompt: "Research auth", name: "research", requestKey: expect.any(String) } },
         ]);
       },
     );
+  });
+
+  test("waits for a server that's down, and repeats a request whose reply was lost with the same key", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "remote-agent-mcp-"));
+    const socketPath = path.join(directory, "control.sock");
+    const child = Bun.spawn(["bun", SCRIPT], {
+      env: { ...process.env, REMOTE_AGENT_SESSION_ID: "session-7", REMOTE_AGENT_SOCKET: socketPath },
+      stdin: "pipe", stdout: "pipe", stderr: "inherit",
+    });
+    const keys: unknown[] = [];
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    const serve = (answers: boolean) => {
+      rmSync(socketPath, { force: true });
+      server = Bun.serve({ unix: socketPath, async fetch(request) {
+        keys.push((await request.json() as { requestKey: string }).requestKey);
+        if (answers) return Response.json({ sessionId: "child" }, { status: 201 });
+        void server!.stop(true);
+        return new Promise<Response>(() => {});
+      } });
+    };
+    try {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delegate_session", arguments: { prompt: "work" } } })}\n`);
+      await child.stdin.flush();
+      await Bun.sleep(300);
+      serve(false);
+      while (!keys.length) await Bun.sleep(10);
+      serve(true);
+      const { value } = await child.stdout.getReader().read();
+      expect(JSON.parse(new TextDecoder().decode(value)).result).toEqual({ content: [{ type: "text", text: '{"sessionId":"child"}' }] });
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toEqual(expect.any(String));
+      expect(keys[1]).toBe(keys[0]);
+    } finally {
+      child.kill();
+      await server?.stop(true);
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("delegate supervision keeps the caller fixed and escapes target IDs", async () => {

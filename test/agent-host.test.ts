@@ -9,6 +9,7 @@ import { AgentHostClient } from "../apps/server/transports/agent-host/client.ts"
 import type { AgentHostServerInput } from "../test-support/agent-host-server.ts";
 import { startAgentHost } from "../test-support/agent-host.ts";
 import { createTestDatabase, type TestDatabase } from "../test-support/db.ts";
+import { openEditor } from "../test-support/editor.ts";
 import { isolatedServer } from "../test-support/isolated-server.ts";
 
 /** Real servers and hosts, stopped and killed while a fake agent is in the middle of a turn. */
@@ -99,8 +100,8 @@ async function expectOneWholeTurn({ updates, prompts, phases, output, state, db,
 }
 
 test("a server that dies at any step of a turn loses and repeats nothing", async () => {
-  // The numbers are the events for its start, its fifth update and its end, saved but not confirmed.
-  await Promise.all((["startTurn", 4, 9, 25] as const).map(async (crashAt) => {
+  // Event 9 is its fifth update.
+  await Promise.all((["startTurn", "started", 9, "finished"] as const).map(async (crashAt) => {
     const servers = await smallServers();
     await servers.queue("first", "count to 20");
     await servers.serve(crashAt).exited;
@@ -196,14 +197,11 @@ test("a turn goes on through a restart and a crash, and what was queued behind i
   await server.db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: "one", action: "workflow-dispatch", key: "first", source: "test", value: JSON.stringify({ state: "Merge" }) } });
   expect(await (await server.request("/api/server/pause", { method: "POST" })).json()).toEqual({ paused: true, waitingFor: [] });
 
-  await server.stop();
-  await server.start();
+  await replaceServer(server, "restart");
   await Bun.sleep(1_500);
   expect(await state("first")).toBe("dispatching");
   expect(await state("second")).toBe("queued");
-  process.kill(server.pid!, "SIGKILL");
-  await server.stop();
-  await server.start();
+  await replaceServer(server, "crash");
 
   await until(async () => await state("second") === "completed", () => `the queued message\n${server.output.slice(-3000)}`);
   expect(prompts()).toEqual(["count to 700", "then this"]);
@@ -219,11 +217,59 @@ test("a question asked while the server is down is answered by the next one", as
   await until(async () => await state("first") === "completed", "the first turn");
   await queue("second", "ask");
   await until(() => prompts().length === 2, "the question");
-  process.kill(server.pid!, "SIGKILL");
-  await server.stop();
-  await server.start();
+  await replaceServer(server, "crash");
   await until(async () => await state("second") === "completed", "the answer");
   expect(await output("second")).toBe("told yes");
+}, LIMIT);
+
+/** Both ways a server can go away. */
+async function replaceServer(server: Awaited<ReturnType<typeof isolatedServer>>, how: "crash" | "restart") {
+  if (how === "crash") process.kill(server.pid!, "SIGKILL");
+  await server.stop();
+  await server.start();
+}
+
+test("an editor gets every update once while servers come and go", async () => {
+  const { server, prompts } = await wholeServer();
+  const { bridge, text, prompt } = await openEditor({ configFile: server.configFile, cwd: path.join(server.root, "repo") });
+  cleanups.push(() => bridge.kill());
+  const answer = prompt("count to 700");
+  await until(() => text() !== "", "the first update");
+  await replaceServer(server, "crash");
+  await until(() => text().length > 300, "more updates");
+  await replaceServer(server, "restart");
+  expect((await answer).stopReason).toBe("end_turn");
+  expect(text()).toBe(numbers(700).join(""));
+  expect(prompts()).toEqual(["count to 700"]);
+
+  // This one ends while there's no server.
+  const second = prompt("count to 60");
+  await until(() => prompts().length === 2, "the second prompt");
+  process.kill(server.pid!, "SIGKILL");
+  await server.stop();
+  await Bun.sleep(1_500);
+  await server.start();
+  expect((await second).stopReason).toBe("end_turn");
+  expect(text()).toBe([...numbers(700), ...numbers(60)].join(""));
+}, LIMIT);
+
+test("a question is asked again when the server comes back, and its answer reaches the agent", async () => {
+  for (const how of ["crash", "restart"] as const) {
+    const { server } = await wholeServer();
+    let asked = 0;
+    const { bridge, text, prompt } = await openEditor({ configFile: server.configFile, cwd: path.join(server.root, "repo"), createElicitation: async ({ message }) => {
+      // The person hasn't answered yet when the server goes away.
+      if (++asked === 1) await new Promise(() => {});
+      return { action: "accept", content: { name: `answer to ${message}` } };
+    } });
+    cleanups.push(() => bridge.kill());
+    const answer = prompt("choose");
+    await until(() => asked === 1, "the question");
+    await replaceServer(server, how);
+    expect((await answer).stopReason).toBe("end_turn");
+    expect(text()).toBe("told answer to Which?");
+    expect(asked).toBe(2);
+  }
 }, LIMIT);
 
 test("a server that runs agents itself refuses to start next to a host", async () => {

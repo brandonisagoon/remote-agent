@@ -14,8 +14,9 @@ import { testConfig } from "./config.ts";
 export interface AgentHostServerInput {
   directory: string;
   databaseUrl: string;
-  /** Right after sending `startTurn`, or once the event with this number is saved but not confirmed. */
-  crashAt?: "startTurn" | number;
+  /** Right after sending `startTurn`, once the turn's start is saved, once the update with this number is
+   * passed on, or once the turn's end is saved but not confirmed. */
+  crashAt?: "startTurn" | "started" | number | "finished";
 }
 
 if (import.meta.main) {
@@ -36,10 +37,8 @@ if (import.meta.main) {
       void target.startTurn(request);
       crash();
     };
-    if (name === "confirmEvents") return async (request: { requestId: string; numbers: number[] }) => {
-      if (typeof crashAt === "number" && request.numbers.includes(crashAt)) crash();
-      return target.confirmEvents!(request);
-    };
+    // This agent asks nothing before it's crashed, so only the end is confirmed.
+    if (name === "confirmEvents" && crashAt === "finished") return async () => crash();
     const value = target[name];
     return typeof value === "function" ? value.bind(target) : value;
   } });
@@ -48,7 +47,9 @@ if (import.meta.main) {
   runtime.subscribeAll((event) => {
     if (event.kind === "update" && event.update.sessionUpdate === "agent_message_chunk" && event.update.content.type === "text") {
       appendFileSync(path.join(directory, "updates.jsonl"), `${JSON.stringify({ id: event.id, text: event.update.content.text })}\n`);
+      if (event.id.endsWith(`:${crashAt}`)) crash();
     }
+    if (event.kind === "turn" && event.phase === crashAt) crash();
   });
   startInstructionDelivery(prisma, runtime, config);
   setInterval(() => {}, 60_000);
