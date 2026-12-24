@@ -122,7 +122,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
       protocol is client-agnostic — Zed, bb, T3 Code, or anything else. */
   private clientName = "ACP client";
   private readonly activeTurns = new Map<string, AgentRuntimeTurn>();
-  private readonly followedTurns = new Map<string, AbortController>();
+  private readonly openPrompts = new Map<string, AbortController>();
 
   constructor(
     private readonly connection: acp.AgentSideConnection,
@@ -317,6 +317,17 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     if (!message) {
       throw acp.RequestError.invalidParams({ message: "text prompt required" });
     }
+    // From the start, because a cancel can arrive before there's a turn to cancel.
+    const cancel = new AbortController();
+    this.openPrompts.set(params.sessionId, cancel);
+    try {
+      return await this.runPrompt(params, message, cancel.signal);
+    } finally {
+      if (this.openPrompts.get(params.sessionId) === cancel) this.openPrompts.delete(params.sessionId);
+    }
+  }
+
+  private async runPrompt(params: acp.PromptRequest, message: string, cancelled: AbortSignal): Promise<acp.PromptResponse> {
     await this.requireSession(params.sessionId);
     // Planning questions surface as ACP elicitations; forward them to this
     // client and relay its answer. A client that can't render them (or
@@ -334,10 +345,11 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     let received = requestId ? remoteAgentReceived : undefined;
     while (true) {
       if (this.turns && requestId && received) {
-        const followed = await this.followTurn({ sessionId: params.sessionId, requestId, prompt: message, received, onElicitation });
+        const followed = await this.followTurn({ sessionId: params.sessionId, requestId, prompt: message, received, cancelled, onElicitation });
         if (!("sendAs" in followed)) return this.promptResponse(followed);
         requestId = followed.sendAs;
       }
+      if (cancelled.aborted) return this.promptResponse({ status: "cancelled" });
       const turn = this.runtime.startTurn({ requestId, sessionId: params.sessionId, text: message, mode: "prompt", onElicitation });
       const ran = await this.runTurn(params.sessionId, turn);
       // The agent host stopped, but this server didn't, and it continues the turn.
@@ -348,14 +360,8 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     }
   }
 
-  private async followTurn(input: Pick<Parameters<TurnFollower["follow"]>[0], "sessionId" | "requestId" | "prompt" | "received" | "onElicitation">) {
-    const cancel = new AbortController();
-    this.followedTurns.set(input.sessionId, cancel);
-    try {
-      return await this.turns!.follow({
-        ...input, cancelled: cancel.signal, closed: this.connection.signal, onUpdate: (event) => this.sendUpdate(input.sessionId, event),
-      });
-    } finally { this.followedTurns.delete(input.sessionId); }
+  private followTurn(input: Pick<Parameters<TurnFollower["follow"]>[0], "sessionId" | "requestId" | "prompt" | "received" | "cancelled" | "onElicitation">) {
+    return this.turns!.follow({ ...input, closed: this.connection.signal, onUpdate: (event) => this.sendUpdate(input.sessionId, event) });
   }
 
   private async runTurn(sessionId: string, turn: AgentRuntimeTurn): Promise<{ result: AgentRuntimeTurnResult; received: Received }> {
@@ -402,11 +408,11 @@ export class RemoteAgentAcpAgent implements acp.Agent {
   }
 
   async cancel(params: acp.CancelNotification): Promise<void> {
-    const followed = this.followedTurns.get(params.sessionId);
-    if (followed) return followed.abort();
+    const prompt = this.openPrompts.get(params.sessionId);
+    prompt?.abort();
     const active = this.activeTurns.get(params.sessionId);
     if (active) await active.cancel(`Cancelled by ${this.clientName}`);
-    else {
+    else if (!prompt) {
       await this.runtime
         .cancel(params.sessionId, `Cancelled by ${this.clientName}`)
         .catch((error) => acpLog(`cancel failed for ${params.sessionId}`, error));

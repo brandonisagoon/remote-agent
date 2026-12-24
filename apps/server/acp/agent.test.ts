@@ -446,6 +446,16 @@ describe("Remote Agent ACP proxy", () => {
     expect(answer).toMatchObject({ action: "accept", content: { approach: "incremental" } });
   });
 
+  test("a cancel right after a prompt stops it before its turn starts", async () => {
+    const runtime = new FakeRuntime();
+    const agent = new RemoteAgentAcpAgent(connection([]), runtime, testConfig());
+    await initialize(agent);
+    const answer = agent.prompt({ sessionId: "runtime-1", prompt: [{ type: "text", text: "Go" }] });
+    await agent.cancel({ sessionId: "runtime-1" });
+    expect((await answer).stopReason).toBe("cancelled");
+    expect(runtime.lastTurnInput).toBeNull();
+  });
+
   test("cancels planning questions when the client cannot render them", async () => {
     const runtime = new FakeRuntime();
     const agent = new RemoteAgentAcpAgent(connection([]), runtime, testConfig());
