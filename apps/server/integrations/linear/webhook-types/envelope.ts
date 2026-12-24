@@ -10,4 +10,12 @@ export const LinearWebhookEnvelopeSchema = z.object({
   webhookTimestamp: z.number().int(),
 });
 
+/** Present only on changes read by catch-up; Linear never sends it. */
+export const LinearCatchUpSchema = z.object({
+  /** `updatedAt` of the changed item when it was read. */
+  observedAt: z.string(),
+  /** A receipt newer than this already covers the change; null means any receipt does. */
+  handledAfter: z.string().nullable(),
+});
+
 export type LinearWebhookEnvelope = z.infer<typeof LinearWebhookEnvelopeSchema>;

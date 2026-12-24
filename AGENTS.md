@@ -56,6 +56,16 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   facts to integration presentation. No mention parser remains. Native steering is
   capability-gated: acpx 0.13.2 reports unsupported and keeps the normal queue.
   See `docs/comment-delivery.md`; source verification is separate from live rollout.
+- **Linear catch-up** (`apps/server/integrations/linear/catch-up.ts`) — on
+  start and every 10 minutes, reads issues and comments changed since the
+  webhook's `LinearSyncCursor` and passes missed ones to the webhook handlers
+  (through placement on an ingress host; never on a receiver). The position
+  moves only after a complete run. `WebhookReceipt.changeKey`/`changedAt`
+  identify the change itself, so a webhook and catch-up never both act on it.
+  The first run starts from now. Status changes come from issue history, which
+  supplies the previous state and actor; reactions are not caught up.
+  After rolling back to a version without it, delete the `LinearSyncCursor` rows,
+  or the next update replays everything since.
 - **Source attachments** (`apps/server/services/sessions/source-attachments.ts`) —
   `download_source_attachment` validates membership in the linked issue,
   comments or attachments and uses that connection's server-held credential.
@@ -169,7 +179,11 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   default command preparation runs bootstrap once and fails on nonzero exit.
   Agent preparation starts in the created target worktree and reports actual
   readiness separately. External tooling is pinned to a committed revision;
-  its policy and skills do not require product adoption files. The repository owns the branch convention
+  its policy and skills do not require product adoption files. A repository with
+  `worktreeCommand` creates and sets up its own worktree instead; the server only
+  verifies the returned path (`services/launches/worktree-command.ts`). Its
+  opt-in `cleanupOnClose` runs the repository's delete command once the issue
+  closes (`services/tasks/cleanup-on-close.ts`, `docs/done-retirement.md`). The repository owns the branch convention
   (`branchNaming` templates keyed by connection, rendered from
   provider-supplied facts).
 - Zod v4 schemas in `lib/config.ts` are the single config source; the UI

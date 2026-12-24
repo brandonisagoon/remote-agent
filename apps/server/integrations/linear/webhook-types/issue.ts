@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { LinearCatchUpSchema } from "./envelope.ts";
 
 export const LinearIssueWebhookSchema = z.object({
   type: z.literal("Issue"),
   action: z.literal("update"),
   webhookTimestamp: z.number().int(),
+  catchUp: LinearCatchUpSchema.optional(),
   organizationId: z.string().optional(),
   actor: z.object({ id: z.string() }).optional(),
   data: z.object({
