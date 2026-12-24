@@ -61,6 +61,8 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   identify the change itself, so a webhook and catch-up never both act on it.
   The first run starts from now. Status changes come from issue history, which
   supplies the previous state and actor; reactions are not caught up.
+  After rolling back to a version without it, delete the `LinearSyncCursor` rows,
+  or the next update replays everything since.
 - **Source attachments** (`apps/server/services/sessions/source-attachments.ts`) —
   `download_source_attachment` validates membership in the linked issue,
   comments or attachments and uses that connection's server-held credential.

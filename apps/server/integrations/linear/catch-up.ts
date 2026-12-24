@@ -89,7 +89,7 @@ async function readChanges<T>(credential: LinearCredential, query: string, since
   let after: string | null = null;
   while (true) {
     signal?.throwIfAborted();
-    const data: Page<T> = await linearGraphql(credential, query, { since: since.toISOString(), after });
+    const data: Page<T> = await linearGraphql(credential, query, { since: since.toISOString(), after }, signal);
     nodes.push(...data.page.nodes);
     const { hasNextPage, endCursor } = data.page.pageInfo;
     if (!hasNextPage) return { organizationId: data.organization.id, nodes };
