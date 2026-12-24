@@ -13,6 +13,7 @@ import type {
   AgentRuntimeLifecycleEvent,
   AgentSessionRuntime,
 } from "../../../../../types/runtime/index.ts";
+import { postDeltaAppReply } from "../../delta/thread-watcher.ts";
 import { projectSourceReply } from "../source-messages.ts";
 import { reconcileSourceMessages, reconcileControlNotices } from "../../../integrations/linear/message-delivery.ts";
 import { AgentIssueState } from "../../../../../types/sessions/index.ts";
@@ -62,6 +63,7 @@ export async function projectRuntimeEvent(
     (sequence > 0n && cursor.generation >= sequence)
   ) return true;
 
+  if (!(await postDeltaAppReply(config, prisma, event))) return false;
   const sourceReply = await projectSourceReply(config, prisma, event);
 
   const session = await prisma.runtimeSession.findUnique({

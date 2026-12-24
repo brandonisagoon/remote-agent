@@ -31,6 +31,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   saves each session's thread as a resource link (`services/delta/threads.ts`).
   `POST /api/sessions/link` (`services/sessions/link.ts`) makes a Delta thread that's already running an
   issue's session, without starting an agent. The first comment resumes it; closing leaves the thread as it is.
+  `services/delta/thread-watcher.ts` watches each open session's thread. A turn started by typing in the Delta app keeps
+  the session `active`, is journaled with a `delta-app:` request ID, and has its final reply posted on the issue. It's
+  never ours to stop or continue. Turns started by another agent, or by no message, are ignored.
 - **`management/`** — the platform layer shared by CLI and GUI:
   provisioning, self-updating deploy with rollback, the doctor checklist
   (`checks.ts` — single source for CLI doctor AND the GUI status tables),

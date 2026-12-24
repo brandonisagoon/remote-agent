@@ -7,6 +7,15 @@ import { PROVIDERS } from "../../../../lib/providers.ts";
 
 const POLL_MS = 200;
 
+/** Request IDs of turns that were started in the Delta app start with this. Such a turn is never ours to stop or continue. */
+export const DELTA_APP = "delta-app:";
+
+/** The session's latest turn, if it was started in the Delta app. */
+export async function latestDeltaAppTurn(prisma: PrismaClient, sessionId: string): Promise<{ running: boolean } | null> {
+  const event = await prisma.runtimeLifecycleEvent.findFirst({ where: { runtimeSessionId: sessionId }, orderBy: { sequence: "desc" } });
+  return event?.requestId.startsWith(DELTA_APP) ? { running: event.phase === "started" } : null;
+}
+
 /** Where the server has delta-acp keep its session files. */
 export function deltaStateDir(config: Pick<ServerConfig, "installRoot">): string {
   return path.join(config.installRoot, "delta-acp");

@@ -11,6 +11,7 @@ import { createPlanCaptureInterceptor } from "./services/sessions/plan-capture.t
 import { startRuntimeEventProjection } from "./services/sessions/runtime-events/projection.ts";
 import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
+import { startDeltaThreadWatchers } from "./services/delta/thread-watcher.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
 import { recoverCrashedTurns } from "./services/sessions/interrupted-turns.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
@@ -36,6 +37,7 @@ const agentRuntime = createAcpxSessionRuntime(prisma, config, {
   mcpServers: [remoteAgentMcpServer()],
 });
 const acpIpcServer = await startAcpIpcServer({ config, runtime: agentRuntime });
+const stopDeltaThreadWatchers = startDeltaThreadWatchers({ prisma, config, runtime: agentRuntime });
 const stopInstructionDelivery = startInstructionDelivery(prisma, agentRuntime, config);
 // Drains the lifecycle journal into Linear (mirror state, checkpoint
 // comments) and prunes it; without this the journal grows unbounded.
@@ -70,6 +72,7 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`Received ${signal}, shutting down`);
   stopInstructionDelivery();
   stopPlacementDelivery();
+  await stopDeltaThreadWatchers();
   await stopComputeCollection();
   await stopProjection();
   await controlSocket.close();

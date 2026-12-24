@@ -63,7 +63,7 @@ import type {
   ProviderId,
 } from "../../../../types/runtime/index.ts";
 import { PROVIDERS } from "../../../../lib/providers.ts";
-import { deltaStateDir, endDeltaThreadLinks, linkDeltaThread } from "../../services/delta/threads.ts";
+import { deltaStateDir, endDeltaThreadLinks, latestDeltaAppTurn, linkDeltaThread } from "../../services/delta/threads.ts";
 
 /** How long a stopping server waits for cancelled turns to be saved. */
 const SETTLE_TURNS_MS = 3_000;
@@ -796,6 +796,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       return;
     }
     const session = await this.requireSession(sessionId);
+    if (session.agent === "delta" && (await latestDeltaAppTurn(this.prisma, sessionId))?.running) return;
     const handle = await this.handleFor(session);
     await this.runtimeFor(sessionId).cancel({ handle, reason });
   }
