@@ -132,7 +132,7 @@ does not orchestrate a fleet in this version.
 2. Set the repository paths, credentials, machine settings, and optional acpx agent
    command overrides.
 3. Run `bun run db:deploy`, then start the machine server with `bun run start`.
-4. Configure your ACP client (Zed, bb, T3 Code) to run `bun run acp`; this is a stateless stdio bridge to the
+4. Configure your ACP client (Zed, bb, T3 Code) to run `bun run acp`; this is a stdio bridge to the
    server socket, not a second runtime.
 5. Persist both the SQLite file and `acpx.stateDir` across deploys.
 

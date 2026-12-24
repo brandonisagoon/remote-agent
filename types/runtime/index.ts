@@ -11,6 +11,7 @@ export type {
   AgentRuntimeStatus,
   AgentRuntimeTurn,
   AgentRuntimeTurnResult,
+  AgentRuntimeUpdateEvent,
   AgentRuntimeUsage,
   AgentSessionRuntime,
   EnsureAgentSessionInput,

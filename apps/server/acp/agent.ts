@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import * as acp from "@agentclientprotocol/sdk";
+import { z } from "zod";
 
 import type { ServerConfig } from "../../../lib/config.ts";
 import { PROVIDERS } from "../../../lib/providers.ts";
@@ -9,15 +10,31 @@ import { PROVIDER_IDS, ProviderIdSchema } from "../../../types/runtime/index.ts"
 import type {
   AgentRuntimeSession,
   AgentRuntimeTurn,
+  AgentRuntimeTurnResult,
+  AgentRuntimeUpdateEvent,
   AgentSessionRuntime,
 } from "../../../types/runtime/index.ts";
 import { acpLog } from "./log.ts";
+import { ReceivedSchema, type TurnFollower } from "./turn-follower.ts";
 
 const PROVIDER_ID = "provider";
 const MODEL_ID = "model";
 const MODE_ID = "mode";
 const REASONING_ID = "reasoning_effort";
 const FAST_MODE_ID = "fast_mode";
+
+/** What our bridge adds, so that a request it sends again after a restart isn't done twice. */
+const BridgeMetaSchema = z.object({
+  remoteAgentRequestId: z.uuid().optional(),
+  /** Only on a prompt that was sent before. */
+  remoteAgentReceived: ReceivedSchema.optional(),
+});
+
+function bridgeMeta(params: { _meta?: Record<string, unknown> | null }) {
+  const parsed = BridgeMetaSchema.safeParse(params._meta ?? {});
+  if (!parsed.success) throw acp.RequestError.invalidParams({ message: "invalid Remote Agent bridge metadata" });
+  return parsed.data;
+}
 
 function promptText(blocks: acp.ContentBlock[]): string {
   return blocks
@@ -103,11 +120,13 @@ export class RemoteAgentAcpAgent implements acp.Agent {
       protocol is client-agnostic — Zed, bb, T3 Code, or anything else. */
   private clientName = "ACP client";
   private readonly activeTurns = new Map<string, AgentRuntimeTurn>();
+  private readonly followedTurns = new Map<string, AbortController>();
 
   constructor(
     private readonly connection: acp.AgentSideConnection,
     private readonly runtime: AgentSessionRuntime,
     private readonly config: ServerConfig,
+    private readonly turns?: TurnFollower,
   ) {}
 
   async initialize(
@@ -135,6 +154,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
           resume: {},
           close: {},
         },
+        _meta: { remoteAgentFollowsTurns: Boolean(this.turns) },
       },
     };
   }
@@ -146,7 +166,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
   async newSession(
     params: acp.NewSessionRequest,
   ): Promise<acp.NewSessionResponse> {
-    const logicalKey = `acp:${randomUUID()}`;
+    const logicalKey = `acp:${bridgeMeta(params).remoteAgentRequestId ?? randomUUID()}`;
     const session = await this.runtime.ensureSession({
       sessionKey: logicalKey,
       name: `${this.clientName} · ${path.basename(params.cwd) || "session"}`,
@@ -208,6 +228,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
   async closeSession(
     params: acp.CloseSessionRequest,
   ): Promise<acp.CloseSessionResponse> {
+    if ((await this.runtime.getSession(params.sessionId))?.status === "closed") return {};
     await this.runtime.close(params.sessionId, `Closed by ${this.clientName}`);
     return {};
   }
@@ -295,7 +316,20 @@ export class RemoteAgentAcpAgent implements acp.Agent {
       throw acp.RequestError.invalidParams({ message: "text prompt required" });
     }
     await this.requireSession(params.sessionId);
+    const { remoteAgentRequestId: requestId, remoteAgentReceived: received } = bridgeMeta(params);
+    if (this.turns && requestId && received) {
+      const cancel = new AbortController();
+      this.followedTurns.set(params.sessionId, cancel);
+      try {
+        const result = await this.turns.follow({
+          sessionId: params.sessionId, requestId, prompt: message, received, cancelled: cancel.signal, closed: this.connection.signal,
+          onUpdate: (event) => this.sendUpdate(params.sessionId, event),
+        });
+        if (result) return this.promptResponse(result);
+      } finally { this.followedTurns.delete(params.sessionId); }
+    }
     const turn = this.runtime.startTurn({
+      requestId,
       sessionId: params.sessionId,
       text: message,
       mode: "prompt",
@@ -310,32 +344,13 @@ export class RemoteAgentAcpAgent implements acp.Agent {
         }
       },
     });
+    this.turns?.started(turn.requestId, turn.result);
     this.activeTurns.set(params.sessionId, turn);
     try {
       for await (const event of turn.events) {
-        if (event.kind !== "update") continue;
-        const update = event.update.sessionUpdate === "config_option_update"
-          ? {
-              sessionUpdate: "config_option_update" as const,
-              configOptions: this.configOptions({
-                ...(await this.requireSession(params.sessionId)),
-                configOptions: event.update.configOptions,
-              }),
-            }
-          : event.update;
-        await this.connection.sessionUpdate({
-          sessionId: params.sessionId,
-          update,
-        });
+        if (event.kind === "update") await this.sendUpdate(params.sessionId, event);
       }
-      const result = await turn.result;
-      if (result.status === "failed") throw new Error(result.error ?? "agent turn failed");
-      return {
-        stopReason:
-          result.status === "cancelled"
-            ? "cancelled"
-            : this.stopReason(result.stopReason),
-      };
+      return this.promptResponse(await turn.result);
     } finally {
       if (this.activeTurns.get(params.sessionId) === turn) {
         this.activeTurns.delete(params.sessionId);
@@ -343,7 +358,36 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     }
   }
 
+  private async sendUpdate(sessionId: string, event: Pick<AgentRuntimeUpdateEvent, "update"> & { id?: string }): Promise<void> {
+    const update = event.update.sessionUpdate === "config_option_update"
+      ? {
+          sessionUpdate: "config_option_update" as const,
+          configOptions: this.configOptions({
+            ...(await this.requireSession(sessionId)),
+            configOptions: event.update.configOptions,
+          }),
+        }
+      : event.update;
+    await this.connection.sessionUpdate({
+      sessionId,
+      update,
+      ...(event.id ? { _meta: { remoteAgentUpdateId: event.id } } : {}),
+    });
+  }
+
+  private promptResponse(result: AgentRuntimeTurnResult): acp.PromptResponse {
+    if (result.status === "failed") throw new Error(result.error ?? "agent turn failed");
+    return {
+      stopReason:
+        result.status === "cancelled"
+          ? "cancelled"
+          : this.stopReason(result.stopReason),
+    };
+  }
+
   async cancel(params: acp.CancelNotification): Promise<void> {
+    const followed = this.followedTurns.get(params.sessionId);
+    if (followed) return followed.abort();
     const active = this.activeTurns.get(params.sessionId);
     if (active) await active.cancel(`Cancelled by ${this.clientName}`);
     else {
