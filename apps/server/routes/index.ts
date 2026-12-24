@@ -5,6 +5,7 @@ import healthRoutes from "./health/index.ts";
 import { diagnosticsRoutes } from "./diagnostics/index.ts";
 import launchRoutes from "./launches/index.ts";
 import sessionEventRoutes from "./session-events/index.ts";
+import { serverRoutes } from "./server/index.ts";
 import sessionRoutes from "./sessions/index.ts";
 import webhookRoutes from "./webhooks/index.ts";
 import { taskRoutes, sessionTaskRoutes } from "./tasks/index.ts";
@@ -25,6 +26,7 @@ export function mountRoutes(app: Hono<AppEnv>): void {
   app.use("/api/*", toolingOperationGuard());
   app.route("/health", healthRoutes);
   app.route("/api/diagnostics", diagnosticsRoutes);
+  app.route("/api/server", serverRoutes);
   app.route("/api/source-messages", sourceMessageRoutes);
   app.route("/webhooks", webhookRoutes);
   app.route("/api/sessions", sessionRoutes);

@@ -20,6 +20,8 @@ export interface SessionOptions {
   store: SessionStore;
   model?: string;
   organization?: string;
+  /** After a restart in the middle of a turn, `session/resume` sends nothing: the next prompt decides. */
+  holdCutOff?: boolean;
 }
 
 class Deferred<T> {
@@ -64,6 +66,10 @@ export class Session {
   private caughtUp = false;
   /** The client asked for the whole conversation, including its own messages. */
   private replaying = false;
+  /** Still reading up to our last message; `reading` means its answer is being sent again. */
+  private reattaching?: "finding" | "reading";
+  /** The turn that answers the message we picked up. Someone else may have started another one since. */
+  private reattachedTurn?: string;
   private texts = new Map<string, { update: (typeof TEXT_UPDATES)[keyof typeof TEXT_UPDATES]; length: number }>();
   private lastToolCalls = new Map<string, string>();
 
@@ -84,6 +90,7 @@ export class Session {
       this.mounted = false;
     }
     if (!this.state.threadId) return;
+    if (!replay && !this.watcher && this.options.holdCutOff && this.state.turnRunning) return;
     if (replay) {
       this.close();
       this.state.delivered = {};
@@ -101,6 +108,7 @@ export class Session {
     // Nothing said before our message is sent can be an answer to it.
     this.muted = true;
     try {
+      this.update({ sentBefore: null });
       await this.prepareThread(text);
       await this.watch();
       if (this.turnRunning) {
@@ -113,7 +121,7 @@ export class Session {
 
       this.muted = false;
       prompt.sending = "now";
-      this.update({ turnRunning: true });
+      this.update({ turnRunning: true, sentBefore: this.state.sentItemIds.length });
       const { wake } = await this.send(text).catch((error) => {
         this.update({ turnRunning: false });
         throw error;
@@ -130,6 +138,31 @@ export class Session {
       clearTimeout(startTimer);
       this.prompting = undefined;
       this.muted = false;
+    }
+  }
+
+  /**
+   * Picks up the last message's turn after delta-acp was restarted. Delta kept running it meanwhile.
+   * Its whole answer is sent, even parts the client had, because the client lost the turn they were in.
+   */
+  async reattach(): Promise<StopReason> {
+    if (this.prompting) throw RequestError.invalidRequest(undefined, "this session is still answering a prompt");
+    const { threadId, sentItemIds, sentBefore } = this.state;
+    if (!threadId || sentBefore === null || sentItemIds.length <= sentBefore) {
+      throw RequestError.invalidRequest(undefined, "the last message didn't reach Delta");
+    }
+    const prompt: ActivePrompt = { done: new Deferred(), sending: "done", landed: false, answered: false, cancelled: false };
+    this.prompting = prompt;
+    this.close();
+    this.reattaching = "finding";
+    this.reattachedTurn = undefined;
+    this.muted = true;
+    try {
+      await this.watch();
+      return await prompt.done.promise;
+    } finally {
+      this.reattaching = undefined;
+      this.prompting = undefined;
     }
   }
 
@@ -251,6 +284,7 @@ export class Session {
     let failures = 0;
     while (true) {
       this.caughtUp = false;
+      if (this.reattaching) this.reattaching = "finding";
       this.texts.clear();
       try {
         for await (const event of this.options.delta.watch(this.state.threadId!, signal)) {
@@ -287,8 +321,11 @@ export class Session {
       case "live":
         this.caughtUp = true;
         this.replaying = false;
+        if (this.reattaching === "finding") this.prompting!.done.reject(new DeltaError("The last message isn't in the Delta thread any more", "failed"));
+        this.reattaching = undefined;
         return;
       case "turn":
+        this.leaveReattachedTurn(event.turn_id);
         this.onTurn(event.state === "running");
         // Delta always follows "live" with this.
         if (this.caughtUp) this.live.resolve();
@@ -297,6 +334,17 @@ export class Session {
   }
 
   private async onItem(item: DeltaItem): Promise<void> {
+    if (this.reattaching === "reading") {
+      if (item.turn_id) this.reattachedTurn ??= item.turn_id;
+      delete this.state.delivered[item.id];
+    }
+    this.leaveReattachedTurn(item.turn_id);
+    if (this.reattaching === "finding" && item.id === this.state.sentItemIds.at(-1)) {
+      this.reattaching = "reading";
+      this.muted = false;
+      // It had time to start before the restart, so an idle thread means it's over.
+      Object.assign(this.prompting!, { landed: true, answered: true });
+    }
     const message = threadMessage(item);
     if (message) {
       if (this.state.delivered[item.id] !== undefined) return;
@@ -312,6 +360,16 @@ export class Session {
       this.texts.set(item.id, text);
       await this.sendText(item.id, text, String(item.content.text ?? ""));
     }
+  }
+
+  /** The next turn is somebody else's, so none of it belongs to our answer. */
+  private leaveReattachedTurn(turnId: string | null | undefined): void {
+    if (!turnId || !this.reattachedTurn || turnId === this.reattachedTurn) return;
+    this.reattachedTurn = undefined;
+    this.reattaching = undefined;
+    this.muted = true;
+    this.update({ turnRunning: false });
+    this.prompting?.done.resolve("end_turn");
   }
 
   private onOwnMessage(itemId: string): void {
@@ -376,6 +434,7 @@ export class Session {
     if (!prompt) this.muted = false;
     // Idle, but not because it finished with our message: it hasn't started on it yet.
     if (prompt && !prompt.answered) return;
+    this.reattachedTurn = undefined;
     this.update({ turnRunning: false });
     prompt?.done.resolve(prompt.cancelled ? "cancelled" : "end_turn");
   }

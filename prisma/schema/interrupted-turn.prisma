@@ -1,0 +1,23 @@
+/// A turn that stopped because the server did, and what was done about it.
+model InterruptedTurn {
+  id                 String    @id @default(uuid())
+  sessionId          String
+  /// The turn's request ID.
+  turnId             String    @unique
+  /// `update` for any planned stop, otherwise `crash`.
+  reason             String
+  /// Crashes in a row, counting this one, since the original message was sent.
+  attempts           Int
+  /// pending -> continued, dismissed, or stopping -> stopped once the issue has our comment.
+  state              String    @default("pending")
+  instructionId      String?
+  continuationTurnId String?   @unique
+  /// Delta's app kept running the turn, so we wait for its answer instead of sending a message.
+  reattach           Boolean   @default(false)
+  continuedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([sessionId, state])
+  @@index([state])
+}

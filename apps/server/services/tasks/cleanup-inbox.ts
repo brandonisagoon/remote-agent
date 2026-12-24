@@ -5,6 +5,7 @@ import type { PrismaClient, RemoteTask } from "../../../../generated/prisma/clie
 import type { ServerConfig } from "../../../../lib/config.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import { queueInstruction } from "../sessions/inbox.ts";
+import { continuationFor } from "../sessions/interrupted-turns.ts";
 import { cleanupCandidates } from "./cleanup-candidates.ts";
 import { externalOwnerHistory, latestExternalBinding } from "./external-deliveries.ts";
 import { resolveSessionToolingCapability, selectCapabilityRelease } from "./tooling-capabilities.ts";
@@ -73,6 +74,7 @@ export async function refreshQueuedCleanupInstruction(input: { prisma: PrismaCli
   if (!foundEvent) return true;
   const event = foundEvent;
   const instruction = await input.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: input.receipt.id } });
+  if (instruction.state === "queued" && await continuationFor(input.prisma, instruction)) return true; // Already started with this command.
   if (instruction.state !== "queued" || instruction.sourceMessageId || instruction.executionRequestId) return false;
   const saved = Marker.parse(JSON.parse(event.value!)), original = JSON.stringify(instruction);
   if (saved.sessionId !== input.receipt.sessionId || instruction.sessionId !== saved.sessionId || saved.requestKey !== `finalize:${saved.taskId}`) throw new Error("Queued cleanup identity changed");

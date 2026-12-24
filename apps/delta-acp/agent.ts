@@ -6,6 +6,9 @@ import packageJson from "../../package.json" with { type: "json" };
 import { DeltaError } from "./delta-cli.ts";
 import { Session, type SessionOptions } from "./session.ts";
 
+/** A prompt with only this sends nothing: it returns the answer to the last message, waiting for it if needed. */
+const REATTACH = "/reattach";
+
 function promptText(blocks: acp.ContentBlock[]): string {
   return blocks
     .map((block) => {
@@ -74,7 +77,8 @@ export function createDeltaAgent(options: SessionOptions): { app: acp.AgentApp; 
     .onRequest("session/prompt", ({ params, client }) =>
       withReadableErrors(async () => {
         const session = open(params.sessionId, client);
-        const stopReason = await session.prompt(promptText(params.prompt));
+        const text = promptText(params.prompt);
+        const stopReason = await (text === REATTACH ? session.reattach() : session.prompt(text));
         return { stopReason, ...threadMeta(session) };
       }),
     )

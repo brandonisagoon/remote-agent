@@ -55,3 +55,18 @@ test("cancelled waiters never consume slots and shutdown rejects queued starts",
   release();
   await expect(capacity.acquire(new AbortController().signal)).rejects.toThrow("cancelled");
 });
+
+test("a pause holds new turns, even with free slots, until it is lifted", async () => {
+  const capacity = new TurnCapacity(2);
+  const signal = new AbortController().signal;
+  const release = await capacity.acquire(signal);
+  capacity.pause();
+  let started = 0;
+  const held = [1, 2].map(() => capacity.acquire(signal).then((done) => { started++; return done; }));
+  release();
+  await Bun.sleep(5);
+  expect(started).toBe(0);
+  capacity.resume();
+  for (const done of await Promise.all(held)) done();
+  expect(capacity.full).toBe(false);
+});

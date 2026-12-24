@@ -95,6 +95,7 @@ with a stable server-side ID.
 
 Sessions survive restarts and disconnects. Closing an editor or dropping an
 SSH connection does not end a session; only an explicit close or end does.
+A turn cut off by a server restart, crash or reboot continues when the server is back.
 
 ### Local control socket
 

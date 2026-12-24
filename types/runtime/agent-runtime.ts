@@ -132,6 +132,12 @@ export interface AgentSessionRuntime {
   /** Operator-only logical settlement; never opens/closes/signals a provider. */
   withClosedFamilyReservation?<T>(input: ClosedFamilyReservation<T>): Promise<T>;
   observeSessionActivity?(sessionId: string): { state: "executing" | "queued" | "unknown"; observedAt: number; requestId?: string };
+  /** Hold new turns while a restart is about to happen. Lifts itself after
+   * `forMs`, in case whoever asked dies before restarting the server. */
+  pauseTurns?(forMs: number): void;
+  resumeTurns?(): void;
+  /** Whether the provider was given this turn's prompt. */
+  turnWasSent?(sessionId: string, requestId: string): Promise<boolean>;
   listSessions(input?: {
     cwd?: string;
     repositoryId?: string;

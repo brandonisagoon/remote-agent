@@ -1,4 +1,4 @@
-/// Durable server-owned inbox. Unknown delivery is never automatically replayed.
+/// Durable server-owned inbox. An interrupted delivery is never sent again (see InterruptedTurn).
 model RuntimeInstruction {
   sequence  Int      @id @default(autoincrement())
   id        String   @unique

@@ -95,6 +95,14 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   Opt-in `notifyParent` workers are persistent and use the durable inbox
   for initial instructions, follow-ups and terminal results to the parent.
   The lifecycle journal reconciles result delivery after restart.
+- **Interrupted turns** (`apps/server/services/sessions/interrupted-turns.ts`) —
+  a restart or crash that cuts off a turn leaves an `InterruptedTurn`. The next
+  server sends that session one "check, then carry on" message before anything
+  queued, never the original again. Two crashes in a row stop it with a comment.
+  Owner pause and closure win. A Delta turn isn't cut off: `/reattach` collects its answer.
+- **Updates** (`management/deploy.ts`) build while the server runs, then pause new
+  turns (`management/pause.ts`), wait for merges and cleanups only, and restart.
+  An agent asks for one with `request_update`, which returns straight away.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
   delivery (`start-session` | `message-session`). Matched in the webhook

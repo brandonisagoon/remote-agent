@@ -15,6 +15,8 @@ export class DeltaError extends Error {
 export interface DeltaItem {
   id: string;
   kind: string;
+  /** Not set on messages. */
+  turn_id?: string | null;
   content: Record<string, unknown>;
 }
 
@@ -24,7 +26,7 @@ export type DeltaEvent =
   | { type: "live" }
   | { type: "item"; item: DeltaItem }
   | { type: "item.append"; id: string; text: string }
-  | { type: "turn"; state: "idle" | "running" };
+  | { type: "turn"; state: "idle" | "running"; turn_id: string | null };
 
 export interface SendResult {
   message_id: string;

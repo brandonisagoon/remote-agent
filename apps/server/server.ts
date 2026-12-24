@@ -12,6 +12,7 @@ import { startRuntimeEventProjection } from "./services/sessions/runtime-events/
 import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
+import { recoverCrashedTurns } from "./services/sessions/interrupted-turns.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
 
 // Durable tooling selections are read before policy resolution, so restart
@@ -27,6 +28,7 @@ const runtimeOwnership = acquireRuntimeOwnership(config);
 // process provably exited; everything else stays blocked with a diagnosis.
 const callbackRecovery = await recoverInterruptedCallbacks({ prisma }).catch(error => ({ repaired: [], blocked: [{ operationId: "*", reason: error instanceof Error ? error.message : String(error) }] }));
 if (callbackRecovery.repaired.length || callbackRecovery.blocked.length) console.warn(`Tooling callback recovery: ${JSON.stringify(callbackRecovery)}`);
+await recoverCrashedTurns(prisma);
 const agentRuntime = createAcpxSessionRuntime(prisma, config, {
   onPermissionRequest: createPlanCaptureInterceptor({ prisma, config }),
   // Every session discovers remote-agent's own tools (delegate_session,

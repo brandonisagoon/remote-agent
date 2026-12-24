@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 
-import { configFilePath, readConfig } from "../lib/config.ts";
+import { configFilePath, readConfig, type ServerConfig } from "../lib/config.ts";
 import { findExecutable, installLayout, sourceRoot } from "./paths.ts";
 import { runChecks } from "./checks.ts";
+import { pauseServer } from "./pause.ts";
 import { provision } from "./provision.ts";
 import { setupTunnel, tunnelLabel } from "./tunnel.ts";
 import { serverDefinition, supervisor } from "./supervisor/index.ts";
@@ -134,13 +135,37 @@ export async function checkForUpdates(): Promise<ManagementResult> {
   };
 }
 
-export async function installUpdate(): Promise<ManagementResult> {
+function deployScript(config: ServerConfig): string {
+  return existsSync(config.deployScript) ? config.deployScript : path.join(sourceRoot(), "management", "deploy.ts");
+}
+
+/** Starts an update without waiting for it. In its own process group, because launchd kills the
+    server's group with the server, and an agent that asks for an update runs in it. */
+export function requestUpdate(): ManagementResult {
   const config = readConfig();
   const bun = findExecutable("bun");
   if (!bun) return { ok: false, summary: "bun was not found on PATH" };
-  const script = existsSync(config.deployScript)
-    ? config.deployScript
-    : path.join(sourceRoot(), "management", "deploy.ts");
+  const { state, deployLog } = installLayout(config.installRoot);
+  mkdirSync(state, { recursive: true });
+  const errors = openSync(deployLog, "a");
+  try {
+    const child = spawn(bun, [deployScript(config)], {
+      detached: true, stdio: ["ignore", "ignore", errors], env: { ...process.env, REMOTE_AGENT_CONFIG: config.configFile },
+    });
+    child.on("error", (error) => console.error("Couldn't start the update:", error));
+    child.unref();
+  } finally {
+    closeSync(errors);
+  }
+  return { ok: true, summary: "Update started", detail: `Progress is in ${deployLog}` };
+}
+
+export async function installUpdate(): Promise<ManagementResult> {
+  if (process.env.REMOTE_AGENT_SESSION_ID) return requestUpdate();
+  const config = readConfig();
+  const bun = findExecutable("bun");
+  if (!bun) return { ok: false, summary: "bun was not found on PATH" };
+  const script = deployScript(config);
   const result = await command(bun, [script, "--force"], {
     env: { REMOTE_AGENT_CONFIG: config.configFile },
   });
@@ -224,6 +249,7 @@ export async function restartService(): Promise<ManagementResult> {
   try {
     const config = readConfig();
     const layout = installLayout(config.installRoot);
+    if (!(await pauseServer(config))) return { ok: false, summary: "Not restarted: a merge or cleanup is still running" };
     await supervisor().restart(serverDefinition({
       serviceName: config.serviceName,
       appRoot: layout.app,

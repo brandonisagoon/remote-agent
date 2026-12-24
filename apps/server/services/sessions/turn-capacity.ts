@@ -2,6 +2,7 @@
 export class TurnCapacity {
   private active = 0;
   private stopped = false;
+  private paused = false;
   private readonly waiting: Array<() => void> = [];
 
   constructor(private readonly limit: number = Infinity) {
@@ -10,7 +11,7 @@ export class TurnCapacity {
     }
   }
 
-  get full() { return this.active >= this.limit || this.waiting.length > 0; }
+  get full() { return this.paused || this.active >= this.limit || this.waiting.length > 0; }
 
   acquire(signal: AbortSignal): Promise<() => void> {
     return new Promise((resolve, reject) => {
@@ -29,7 +30,7 @@ export class TurnCapacity {
           if (released) return;
           released = true;
           this.active--;
-          this.waiting.shift()?.();
+          this.admit();
         });
       };
       if (signal.aborted || this.stopped) { reject(new Error("Waiting turn cancelled")); return; }
@@ -39,6 +40,18 @@ export class TurnCapacity {
         signal.addEventListener("abort", abort, { once: true });
       }
     });
+  }
+
+  /** Turns that are running carry on; new ones wait for `resume`. */
+  pause() { this.paused = true; }
+
+  resume() {
+    this.paused = false;
+    this.admit();
+  }
+
+  private admit() {
+    while (!this.paused && this.active < this.limit && this.waiting.length) this.waiting.shift()!();
   }
 
   stop() {

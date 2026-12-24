@@ -4,15 +4,17 @@ import type { Prisma, PrismaClient, RuntimeInstruction } from "../../../../gener
 import type { ServerConfig } from "../../../../lib/config.ts";
 import { withToolingInstructions } from "../../../../lib/skills/compose.ts";
 import { verifyPreparedToolingRelease } from "../tasks/tooling.ts";
+import { continuationFor } from "./interrupted-turns.ts";
 
 const SOURCE = "tooling-turn";
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const RecordedTurn = z.strictObject({ version: z.literal(1), instructionId: z.string(), sourceMessageId: z.string(), taskId: z.string(),
   releaseId: z.string(), revision: z.string(), generation: z.number().int().positive(), originalDigest: z.string(), text: z.string() });
 
-async function authorizedAttempt(store: Pick<Prisma.TransactionClient, "runtimeMetadataEvent">, receipt: RuntimeInstruction, taskId: string, requestId: string) {
+async function authorizedAttempt(store: Pick<Prisma.TransactionClient, "runtimeMetadataEvent" | "interruptedTurn">, receipt: RuntimeInstruction, taskId: string, requestId: string) {
   if (!receipt.executionRequestId && requestId === receipt.id) return true;
   if (requestId === receipt.executionRequestId) return false;
+  if ((await continuationFor(store, receipt))?.requestId === requestId) return true;
   const decision = await store.runtimeMetadataEvent.findFirst({ where: { runtimeSessionId: receipt.sessionId,
     source: `task-supervisor:${taskId}`, action: "instruction-resolved", key: receipt.id }, orderBy: { sequence: "desc" } });
   if (!decision || requestId !== `${receipt.id}:retry:${decision.sequence}`) return false;
