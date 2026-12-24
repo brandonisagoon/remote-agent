@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import * as acp from "@agentclientprotocol/sdk";
 
 import { acpLog } from "./log.ts";
-import { updatePlace, type Received } from "./turn-follower.ts";
+import { noteReceived, type Received } from "./turn-follower.ts";
 
 const RETRY_MS = { first: 250, longest: 5_000 };
 /** How long a request waits for the server. An update that fails has to rebuild the old version. */
@@ -197,19 +197,8 @@ export class ReconnectingServer {
 
   private pass(params: acp.SessionNotification): Promise<void> {
     const received = this.prompts.get(params.sessionId)?.received;
-    if (received) this.note(received, params);
+    if (received) noteReceived(received, params.update, params._meta?.remoteAgentUpdateId);
     return this.client.sessionUpdate(params);
-  }
-
-  private note(received: Received, { update, _meta }: acp.SessionNotification): void {
-    const id = _meta?.remoteAgentUpdateId;
-    if (typeof id === "string") {
-      const place = updatePlace(id);
-      if (!place) return;
-      if (place.turnId !== received.turnId) received.text = "";
-      Object.assign(received, place);
-    }
-    if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") received.text += update.content.text;
   }
 
   /** Forward client callbacks through the SDK so upstream request IDs cannot collide. A question is withdrawn

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 
 import type { NumberedHostEvent } from "../../lib/agent-host.ts";
-import type { AgentHostEvent, OpenTurn } from "../../types/runtime/agent-host.ts";
+import type { AgentHostEvent, ConfirmEventsRequest, OpenTurn } from "../../types/runtime/agent-host.ts";
 
 const REPLIES_KEPT_MS = 7 * 24 * 60 * 60_000;
 
@@ -66,11 +66,12 @@ export class HostStore {
 
   eventsAfter(number: number): NumberedHostEvent[] {
     const rows = this.db.query("SELECT number, body FROM events WHERE number > ? ORDER BY number LIMIT 100").all(number) as Array<{ number: number; body: string }>;
-    return rows.map((row) => ({ ...(JSON.parse(row.body) as AgentHostEvent), number: row.number }));
+    return rows.map((row) => ({ ...(JSON.parse(row.body) as AgentHostEvent), number: row.number, hostId: this.hostId }));
   }
 
-  /** The end of a turn stands for all of its events. */
-  confirm(numbers: number[]): void {
+  /** The end of a turn stands for all of its events. Another host's numbers mean nothing here. */
+  confirm({ hostId, numbers }: Pick<ConfirmEventsRequest, "hostId" | "numbers">): void {
+    if (hostId !== this.hostId) return;
     this.db.transaction(() => {
       for (const number of numbers) {
         this.db.query("DELETE FROM events WHERE number = ? OR turnId = (SELECT id FROM turns WHERE finishedBy = ?)").run(number, number);

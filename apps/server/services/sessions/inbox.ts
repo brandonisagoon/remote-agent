@@ -8,7 +8,8 @@ import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import { isCurrentMergeApproval } from "../tasks/completion.ts";
 import { bindSourceTurn, sourceReplyInstructions } from "./source-messages.ts";
 import { deliverMessageControls } from "./message-controls.ts";
-import { continuationFor, continueInterruptedTurns, FRESH_CONTINUATION, TURN_INTERRUPTED } from "./interrupted-turns.ts";
+import { continuationFor, continueInterruptedTurns, currentAttempt, FRESH_CONTINUATION } from "./interrupted-turns.ts";
+import { TURN_INTERRUPTED } from "./turn-ids.ts";
 import { prepareSourceToolingTurn, recordSourceToolingFailure } from "./tooling-turn.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 
@@ -174,7 +175,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
     for (const receipt of unsettled) {
       if (running.has(receipt.id)) continue;
       const requestId = receipt.executionRequestId ?? await instructionRequestId(prisma, receipt);
-      if (runtime.observeSessionActivity?.(receipt.sessionId).requestId === requestId) continue; // Running since before this server started.
+      if (runtime.runsTurn?.(requestId)) continue; // Running since before this server started.
       const event = await prisma.runtimeLifecycleEvent.findFirst({ where: { runtimeSessionId: receipt.sessionId, requestId, phase: { in: ["completed", "cancelled", "failed"] } }, orderBy: { sequence: "desc" } });
       if (!event && receipt.state === "unknown") continue; // Keep its original uncertainty timestamp and evidence.
       await prisma.$transaction(async (tx) => {
@@ -226,7 +227,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
           continue;
         }
         const continuation = await continuationFor(prisma, receipt);
-        const requestId = continuation?.requestId ?? await instructionRequestId(prisma, receipt);
+        const requestId = await currentAttempt(prisma, continuation?.requestId ?? await instructionRequestId(prisma, receipt));
         let toolingTurn: Awaited<ReturnType<typeof prepareSourceToolingTurn>> | undefined;
         try {
           if (config) toolingTurn = await prepareSourceToolingTurn({ prisma, config, receipt, requestId });

@@ -7,6 +7,8 @@ import { beginRuntimeSession } from "./runtime-registry.ts";
 import { recordSourceMessage, projectSourceReply, replyToSource, bindSourceTurn, recordSourceLifecycle } from "./source-messages.ts";
 import { inspectSourceMessage, retrySourceMessage, recordExternalSourceDisposition } from "./source-message-recovery.ts";
 import { deliverInstructions } from "./inbox.ts";
+import { continueInterruptedTurns, recoverCrashedTurns } from "./interrupted-turns.ts";
+import { TURN_INTERRUPTED } from "./turn-ids.ts";
 import { publishSourceReply, reconcileSourceMessages, projectMessageReactions } from "../../integrations/linear/message-delivery.ts";
 import { handleCommentWebhook } from "../../integrations/linear/webhooks/comment/handler.ts";
 import { registerThread } from "./threads.ts";
@@ -177,6 +179,33 @@ test("an unchanged retained comment stays unrouted after attachment until an exp
   await db.prisma.$disconnect(); await deliverInstructions(db.prisma, runtime, config); await reconcileSourceMessages(config, db.prisma);
   expect(runtime.sentMessages).toHaveLength(1); expect(creates).toHaveLength(1);
   expect((await retrySourceMessage({ prisma: db.prisma, config, runtime, id: row.id, request })).replayed).toBe(true);
+});
+
+test("a comment whose turn is sent again with a new ID follows that turn", async () => {
+  const row = await source(); const { session } = await owner("resent", { status: "idle" });
+  await retry(row, session.id);
+  runtime.putSession({ ...session, agent: "codex", status: "idle" });
+  await db.prisma.runtimeSession.update({ where: { id: session.id }, data: { status: "idle" } });
+  Object.assign(runtime, { turnsOutliveServer: true, turnWasSent: async () => false });
+  const startTurn = runtime.startTurn;
+  // The host accepted it and died.
+  runtime.startTurn = (input) => ({ ...startTurn(input), result: (async () => {
+    await input.beforeStart?.();
+    return { status: "cancelled", stopReason: TURN_INTERRUPTED };
+  })() });
+  await deliverInstructions(db.prisma, runtime, config);
+  while ((await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: row.id } })).state !== "dispatching") await Bun.sleep(5);
+  runtime.startTurn = startTurn;
+  await Bun.sleep(20);
+  await recoverCrashedTurns(db.prisma);
+  await continueInterruptedTurns(db.prisma, runtime, config);
+  await deliverInstructions(db.prisma, runtime, config);
+  await waitForCompleted(row.id);
+  const { executionRequestId } = await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: row.id } });
+  expect(executionRequestId).toEndWith(":resend");
+  expect(runtime.sentMessages.map(({ requestId }) => requestId)).toEqual([row.id, executionRequestId!]);
+  expect(runtime.sentMessages[1]!.text).toBe(runtime.sentMessages[0]!.text);
+  expect(await db.prisma.runtimeSourceMessage.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ requestId: executionRequestId, state: "handled" });
 });
 
 test("needs-action disposition can authorize later managed retry while replaying old disposition reports current server state", async () => {

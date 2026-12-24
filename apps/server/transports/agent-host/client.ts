@@ -1,12 +1,16 @@
 import { Socket } from "node:net";
 
-import { agentHostSocket, HOST_PROTOCOL, readMessages, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../../../lib/agent-host.ts";
+import { agentHostSocket, AgentHostUnavailable, HOST_PROTOCOL, readMessages, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../../../lib/agent-host.ts";
 import type { AgentHost, AgentHostEvent, OpenTurn } from "../../../../types/runtime/agent-host.ts";
 
 const RETRY_MS = 250;
+/** launchd waits up to 10 seconds before it starts a host again. */
+const HOST_AWAY_MS = 20_000;
+/** Reads, and what someone is waiting for. These fail when the host stays away; everything else waits for it. */
+const GIVES_UP: ReadonlySet<HostMethod> = new Set(["ownedSessions", "readRecord", "readHistory", "assertStopped", "cancelTurn", "cancelSession", "closeSession", "setMode", "setConfigOption"]);
 
 interface Waiting {
-  message: ToHost;
+  message: Extract<ToHost, { type: "request" }>;
   resolve(result: never): void;
   reject(error: Error): void;
 }
@@ -21,14 +25,29 @@ export class AgentHostClient implements AgentHost {
   private hostId?: string;
   private lastEvent = 0;
   private closed = false;
+  private awaySince = Date.now();
+  private refusal?: string;
+  private readonly timer: Timer;
 
-  private constructor(private readonly socketPath: string) {}
+  private constructor(private readonly socketPath: string, private readonly awayMs: number) {
+    this.timer = setInterval(() => this.giveUp(), Math.min(1_000, awayMs));
+    this.timer.unref();
+  }
 
-  /** Waits until there is a host. The server can't do anything useful without one. */
-  static async connect(folder: string): Promise<AgentHostClient> {
-    const client = new AgentHostClient(agentHostSocket(folder));
-    await new Promise<void>((resolve, reject) => client.open(resolve, reject));
-    return client;
+  /** Waits for the host, but not forever: the server can't do anything useful without one. */
+  static async connect(folder: string, { awayMs = HOST_AWAY_MS } = {}): Promise<AgentHostClient> {
+    const client = new AgentHostClient(agentHostSocket(folder), awayMs);
+    let limit: Timer | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        limit = setTimeout(() => reject(client.unavailable()), awayMs);
+        client.open(resolve, reject);
+      });
+      return client;
+    } catch (error) {
+      client.close();
+      throw error;
+    } finally { clearTimeout(limit); }
   }
 
   readonly startSession: AgentHost["startSession"] = (request) => this.send("startSession", request);
@@ -58,22 +77,41 @@ export class AgentHostClient implements AgentHost {
   /** Leaves the host and its turns running. Requests that weren't answered stay unanswered. */
   close(): void {
     this.closed = true;
+    clearInterval(this.timer);
     this.socket?.end();
   }
 
   private send<T>(method: HostMethod, request: { requestId: string }): Promise<T> {
     return new Promise((resolve, reject) => {
-      const message: ToHost = { type: "request", method, request };
+      const message: Waiting["message"] = { type: "request", method, request };
       this.waiting.set(request.requestId, { message, resolve, reject });
       this.socket?.write(writeMessage(message));
     });
+  }
+
+  private unavailable(): AgentHostUnavailable {
+    return new AgentHostUnavailable(this.refusal ?? `The agent host isn't answering at ${this.socketPath}. See state/agent-host.log in the install folder, or run \`remote-agent doctor\``);
+  }
+
+  private giveUp(): void {
+    if (this.socket || Date.now() - this.awaySince < this.awayMs) return;
+    for (const [requestId, { message, reject }] of this.waiting) {
+      if (!GIVES_UP.has(message.method)) continue;
+      this.waiting.delete(requestId);
+      reject(this.unavailable());
+    }
   }
 
   private open(connected: () => void, refused: (error: Error) => void, failures = 0): void {
     const socket = new Socket();
     let greeted = false;
     socket.on("data", readMessages<ToServer>((message) => {
-      if (message.type === "refused") refused(new Error(message.message));
+      if (message.type === "refused") {
+        if (this.refusal !== message.message) console.error(message.message);
+        this.refusal = message.message;
+        refused(this.unavailable());
+        socket.destroy();
+      }
       else if (message.type === "hello") {
         greeted = true;
         this.greet(socket, message);
@@ -82,6 +120,7 @@ export class AgentHostClient implements AgentHost {
     }));
     socket.on("error", () => undefined);
     socket.on("close", () => {
+      if (this.socket) this.awaySince = Date.now();
       this.socket = undefined;
       if (this.closed) return;
       if (greeted || !failures) console.warn(`Waiting for the agent host at ${this.socketPath}`);
@@ -96,6 +135,7 @@ export class AgentHostClient implements AgentHost {
     // Another host counts from the start.
     if (this.hostId !== hostId) this.lastEvent = 0;
     this.hostId = hostId;
+    this.refusal = undefined;
     this.socket = socket;
     if (this.listeners.size) socket.write(writeMessage({ type: "events", after: this.lastEvent }));
     for (const { message } of this.waiting.values()) socket.write(writeMessage(message));

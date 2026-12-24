@@ -155,6 +155,7 @@ export interface AssertStoppedRequest extends HostRequest {
 }
 
 export interface ConfirmEventsRequest extends HostRequest {
+  hostId: string;
   numbers: number[];
 }
 
@@ -204,6 +205,8 @@ export type AgentHostEvent = {
   at: number;
   /** Only from a host with `confirmEvents`. */
   number?: number;
+  /** Whose number it is. */
+  hostId?: string;
 } & (
   | { kind: "turnStarted"; turnId: string }
   | { kind: "update"; turnId: string; update: SessionNotification["update"] }

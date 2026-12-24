@@ -1,13 +1,15 @@
+import { existsSync, rmSync } from "node:fs";
 import os from "node:os";
 import type { InterruptedTurn, Prisma, PrismaClient, RuntimeInstruction } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
+import { agentHostStore } from "../../../../lib/agent-host.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
+import { HostStore } from "../../../host/store.ts";
 import { deltaPromptWasSent } from "../delta/threads.ts";
 import { CLEANUP_INSTRUCTION } from "../tasks/cleanup-inbox.ts";
 import { askSessionQuestion } from "./questions.ts";
+import { isResend, RESEND } from "./turn-ids.ts";
 
-/** The stop reason of a turn that a stopping server cut off. */
-export const TURN_INTERRUPTED = "server-stopped";
 /** IDs of continue messages that aren't a second attempt at an earlier instruction. */
 export const FRESH_CONTINUATION = "continue:";
 /** delta-acp answers this with what became of the last message, without sending anything. */
@@ -45,11 +47,35 @@ export async function recoverCrashedTurns(prisma: PrismaClient, openTurnIds: str
   }
 }
 
+/** Once the agent host has been turned off, for turns it still had. Also the ones from an editor, which have no
+ * instruction. Its file goes, or turning it on again would replay them. */
+export async function takeOverFromHost(prisma: PrismaClient, folder: string) {
+  const file = agentHostStore(folder);
+  if (!existsSync(file)) return;
+  const store = new HostStore(file);
+  const turns = store.openTurns();
+  store.close();
+  await recordInterruptedTurns(prisma, turns, "update");
+  for (const suffix of ["-wal", "-shm", ""]) rmSync(`${file}${suffix}`, { force: true });
+}
+
 /** What to send for a queued instruction whose last turn was interrupted. */
 export async function continuationFor(store: Pick<Store, "interruptedTurn">, receipt: Pick<RuntimeInstruction, "id" | "executionRequestId">) {
   const row = receipt.executionRequestId ? await store.interruptedTurn.findUnique({ where: { turnId: receipt.executionRequestId } }) : null;
   if (row?.state !== "continued" || row.instructionId !== receipt.id || !row.continuationTurnId) return null;
   return { requestId: row.continuationTurnId, text: row.reattach ? REATTACH : CONTINUE, reattach: row.reattach };
+}
+
+/** The ID to send `turnId`'s message with, which changes each time a host accepted it but the agent never got it. */
+export async function currentAttempt(store: Pick<Store, "interruptedTurn">, turnId: string): Promise<string> {
+  const row = await store.interruptedTurn.findUnique({ where: { turnId } });
+  return row?.state === "continued" && isResend(row.continuationTurnId) ? currentAttempt(store, row.continuationTurnId!) : turnId;
+}
+
+/** The ID that `turnId`'s message was first sent with. */
+export async function firstAttempt(store: Pick<Store, "interruptedTurn">, turnId: string): Promise<string> {
+  const row = isResend(turnId) ? await store.interruptedTurn.findUnique({ where: { continuationTurnId: turnId } }) : null;
+  return row ? firstAttempt(store, row.turnId) : turnId;
 }
 
 const reported = new Set<string>();
@@ -93,7 +119,7 @@ async function continueTurn(prisma: PrismaClient, runtime: AgentSessionRuntime, 
   const isDelta = session.agentCommand === "delta";
   const sent = (started || await runtime.turnWasSent?.(session.id, row.turnId) !== false)
     && (!isDelta || await deltaPromptWasSent(config, session.acpxSessionId));
-  if (!sent) return sendAgain(prisma, row);
+  if (!sent) return sendAgain(prisma, row, Boolean(runtime.turnsOutliveServer));
   if (row.reason === "crash" && row.attempts >= MAX_CRASHES) return settle(prisma, row, "stopping", "Stopped after two crashes in a row.");
 
   // Delta's app outlives the server, but not a reboot.
@@ -123,14 +149,20 @@ async function continueTurn(prisma: PrismaClient, runtime: AgentSessionRuntime, 
 }
 
 /** The provider never got the message, so this puts back whatever was about to be sent. */
-async function sendAgain(prisma: PrismaClient, row: InterruptedTurn) {
+async function sendAgain(prisma: PrismaClient, row: InterruptedTurn, newId: boolean) {
   await prisma.$transaction(async (tx) => {
-    const continued = await tx.interruptedTurn.findUnique({ where: { continuationTurnId: row.turnId } });
+    const first = await firstAttempt(tx, row.turnId);
+    const continued = await tx.interruptedTurn.findUnique({ where: { continuationTurnId: first } });
     const instruction = row.instructionId ? await tx.runtimeInstruction.findUnique({ where: { id: row.instructionId } }) : null;
     if (instruction && UNSETTLED.includes(instruction.state)) {
       await setInstruction(tx, instruction, { state: "queued", executionRequestId: continued?.turnId ?? null, detail: null }, "queued");
     }
-    await tx.interruptedTurn.delete({ where: { id: row.id } });
+    if (!newId) return void await tx.interruptedTurn.delete({ where: { id: row.id } });
+    await tx.interruptedTurn.update({ where: { id: row.id }, data: {
+      state: "continued", continuedAt: new Date(), continuationTurnId: `${first}:retry:${row.id}${RESEND}`,
+      // The agent wasn't working on it yet, so this crash doesn't count.
+      attempts: row.reason === "crash" ? row.attempts - 1 : row.attempts,
+    } });
   });
 }
 
@@ -167,8 +199,8 @@ async function reportStopped(prisma: PrismaClient, config: ServerConfig, row: In
  *
  * Merge and cleanup instructions are marked. A turn can also merge because someone asked for it in a
  * comment, which nothing marks, so this counts every turn of a task the owner has approved for merging. */
-export async function sessionsToWaitFor(prisma: PrismaClient, runtime: AgentSessionRuntime): Promise<string[]> {
-  if (runtime.turnsOutliveServer) return [];
+export async function sessionsToWaitFor(prisma: PrismaClient, runtime: AgentSessionRuntime, stopsAgents = false): Promise<string[]> {
+  if (runtime.turnsOutliveServer && !stopsAgents) return [];
   const delivering = await prisma.runtimeInstruction.findMany({ where: { state: "dispatching" } });
   const sessions = await prisma.runtimeSession.findMany({ where: { status: { not: "closed" }, OR: [{ status: "active" }, { id: { in: delivering.map(({ sessionId }) => sessionId) } }] } });
   const waitFor: string[] = [];

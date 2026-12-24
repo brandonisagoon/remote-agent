@@ -5,7 +5,10 @@ import path from "node:path";
 
 import { applyPragmas } from "../apps/server/prisma.ts";
 import { queueInstruction } from "../apps/server/services/sessions/inbox.ts";
+import { isResend } from "../apps/server/services/sessions/turn-ids.ts";
 import { AgentHostClient } from "../apps/server/transports/agent-host/client.ts";
+import { HostStore } from "../apps/host/store.ts";
+import { agentHostFolder, agentHostStore, type NumberedHostEvent } from "../lib/agent-host.ts";
 import type { AgentHostServerInput } from "../test-support/agent-host-server.ts";
 import { startAgentHost } from "../test-support/agent-host.ts";
 import { createTestDatabase, type TestDatabase } from "../test-support/db.ts";
@@ -14,6 +17,7 @@ import { isolatedServer } from "../test-support/isolated-server.ts";
 
 /** Real servers and hosts, stopped and killed while a fake agent is in the middle of a turn. */
 const LIMIT = 60_000;
+const dies = path.resolve(import.meta.dir, "../test-support/agent-host-dies.ts");
 const support = path.resolve(import.meta.dir, "../test-support");
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -71,8 +75,17 @@ async function smallServers() {
       server = Bun.spawn([process.execPath, "--no-env-file", path.join(support, "agent-host-server.ts"), JSON.stringify(input)], { stdin: "ignore", stdout: appendTo, stderr: appendTo });
       return server;
     },
-    async replaceHost(signal: "SIGTERM" | "SIGKILL") {
+    async replaceHost(signal: "SIGTERM" | "SIGKILL", preload?: string) {
       await host.stop(signal);
+      host = await startAgentHost({ ...paths, preload });
+    },
+    hostDied: () => host.exited,
+    /** Changes what the host saved while it's down. */
+    async editStore(edit: (store: HostStore) => void) {
+      await host.stop();
+      const store = new HostStore(agentHostStore(host.folder));
+      edit(store);
+      store.close();
       host = await startAgentHost(paths);
     },
   };
@@ -94,9 +107,11 @@ async function expectOneWholeTurn({ updates, prompts, phases, output, state, db,
   const text = `count to ${to}`;
   expect(prompts()).toEqual([text]);
   expect([...new Map(updates().map((update) => [update.id, update.text])).values()]).toEqual(numbers(to));
-  expect(await phases("first")).toEqual(["started", "completed"]);
-  expect(await output("first")).toBe(numbers(to).join("").trim());
-  expect(await db.prisma.interruptedTurn.count()).toBe(0);
+  // A server that died before handing over the message leaves it to be sent with a new turn ID.
+  const { executionRequestId } = await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: "first" } });
+  expect(await phases(executionRequestId!)).toEqual(["started", "completed"]);
+  expect(await output(executionRequestId!)).toBe(numbers(to).join("").trim());
+  expect((await db.prisma.interruptedTurn.findMany()).filter(({ continuationTurnId }) => !isResend(continuationTurnId))).toEqual([]);
 }
 
 test("a server that dies at any step of a turn loses and repeats nothing", async () => {
@@ -150,6 +165,60 @@ test("a turn whose host and server both die is continued once", async () => {
   expect(prompts()).toEqual(["hang on this", isContinue]);
 }, LIMIT);
 
+test.each(["stays", "dies too"])("a message that a host accepted but its agent never got is sent again when the server %s", async (server) => {
+  const { serve, kill, queue, replaceHost, hostDied, state, prompts, db } = await smallServers();
+  await replaceHost("SIGTERM", dies);
+  serve();
+  await queue("first", "do this");
+  await hostDied();
+  if (server === "dies too") await kill();
+  await replaceHost("SIGKILL");
+  if (server === "dies too") serve();
+  await until(async () => await state("first") === "completed", "the message to be sent again");
+  expect(prompts()).toEqual(["do this"]);
+  const { executionRequestId } = await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: "first" } });
+  expect(executionRequestId).toMatch(/^first:retry:.*:resend$/);
+  expect((await db.prisma.runtimeLifecycleEvent.findMany({ where: { requestId: executionRequestId!, phase: { not: "started" } } })).map(({ phase }) => phase)).toEqual(["completed"]);
+  expect((await db.prisma.runtimeSession.findUniqueOrThrow({ where: { id: "one" } })).status).toBe("idle");
+}, LIMIT);
+
+test("two open turns of one session are both saved", async () => {
+  const { editStore, serve, queue, state, phases, db, updates } = await smallServers();
+  for (const turnId of ["first", "second"]) {
+    await queue(turnId, turnId);
+    await db.prisma.runtimeInstruction.update({ where: { id: turnId }, data: { state: "dispatching", executionRequestId: turnId } });
+  }
+  await editStore((store) => {
+    const event = { sessionId: "one", at: Date.now() };
+    for (const turnId of ["first", "second"]) {
+      store.addTurn(turnId, "one");
+      store.addEvent({ ...event, kind: "turnStarted", turnId });
+      store.addEvent({ ...event, kind: "update", turnId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: turnId } } });
+      store.addEvent({ ...event, kind: "turnFinished", turnId, result: { status: "completed", session: { configOptions: [] } } });
+    }
+  });
+  serve();
+  await queue("third", "and this");
+  await until(async () => await state("third") === "completed", "the message after them");
+  for (const turnId of ["first", "second"]) {
+    expect(await phases(turnId)).toEqual(["started", "completed"]);
+    expect(await state(turnId)).toBe("completed");
+  }
+  expect(updates().map(({ text }) => text)).toEqual(["first", "second", "done"]);
+  await editStore((store) => expect(store.openTurns()).toEqual([]));
+}, LIMIT);
+
+test("a host ignores confirmations of another host's events", () => {
+  const store = new HostStore(":memory:");
+  store.addEvent({ kind: "questionClosed", questionId: "one", sessionId: "one", at: 0 });
+  const [{ number, hostId }] = store.eventsAfter(0) as [NumberedHostEvent];
+  store.confirm({ hostId: "another", numbers: [number] });
+  expect(store.eventsAfter(0)).toHaveLength(1);
+  store.confirm({ hostId, numbers: [number] });
+  expect(store.eventsAfter(0)).toEqual([]);
+  store.close();
+});
+
 test("a request that's sent twice is done once, and a second server takes over from the first", async () => {
   const { directory } = await smallServers();
   const folder = path.join(directory, "hosts", "1");
@@ -179,13 +248,19 @@ async function wholeServer() {
   config.providers.codex.command = [process.execPath, path.join(support, "interruptible-agent.ts"), agent];
   const save = () => writeFileSync(server.configFile, JSON.stringify(config));
   save();
-  const host = await startAgentHost({ installRoot: config.machine.installation.root, acpxStateDir: config.machine.acpx.stateDir });
+  const paths = { installRoot: config.machine.installation.root, acpxStateDir: config.machine.acpx.stateDir };
+  let host = await startAgentHost(paths);
   cleanups.push(() => host.stop());
   await server.start();
   await server.db.prisma.runtimeSession.create({ data: {
     id: "one", scopeKey: "one", agentCommand: "codex", repositoryId: "fixture", machineId: "isolated-workflow", role: "primary", lifecycle: "persistent", cwd: path.join(server.root, "repo"), status: "idle",
   } });
-  return { ...facts(server.db), server, config, save, prompts: () => promptsIn(agent) };
+  return {
+    ...facts(server.db), server, config, save, prompts: () => promptsIn(agent),
+    stopHost: () => host.stop(),
+    hostDied: () => host.exited,
+    async startHost(preload?: string) { host = await startAgentHost({ ...paths, preload }); },
+  };
 }
 
 test("a turn goes on through a restart and a crash, and what was queued behind it waits", async () => {
@@ -251,6 +326,56 @@ test("an editor gets every update once while servers come and go", async () => {
   await server.start();
   expect((await second).stopReason).toBe("end_turn");
   expect(text()).toBe([...numbers(700), ...numbers(60)].join(""));
+}, LIMIT);
+
+test.each(["stays", "dies too"])("an editor's prompt that a host accepted but its agent never got is sent again when the server %s", async (how) => {
+  const { server, prompts, stopHost, startHost, hostDied } = await wholeServer();
+  const { bridge, text, prompt } = await openEditor({ configFile: server.configFile, cwd: path.join(server.root, "repo") });
+  cleanups.push(() => bridge.kill());
+  await stopHost();
+  await startHost(dies);
+  const answer = prompt("do this");
+  await hostDied();
+  if (how === "dies too") {
+    process.kill(server.pid!, "SIGKILL");
+    await server.stop();
+  }
+  await startHost();
+  if (how === "dies too") await server.start();
+  expect((await answer).stopReason).toBe("end_turn");
+  expect(text()).toBe("done");
+  expect(prompts()).toEqual(["do this"]);
+}, LIMIT);
+
+test("turning the host off continues its turns in the server, and forgets them in the host", async () => {
+  const { server, config, save, prompts, stopHost, startHost, queue, state, phases } = await wholeServer();
+  await queue("first", "hang on this");
+  await until(async () => (await phases("first")).includes("started"), "the turn to start");
+  const { bridge, text, prompt } = await openEditor({ configFile: server.configFile, cwd: path.join(server.root, "repo") });
+  cleanups.push(() => bridge.kill());
+  await server.stop();
+  config.machine.acpx.maxConcurrentTurns = 4;
+  save();
+  await server.start();
+  const answer = prompt("hang half way");
+  await until(() => text() !== "", "the editor's turn");
+  // What `syncAgentHost` does.
+  await server.stop();
+  await stopHost();
+  config.machine.acpx.agentHost = false;
+  save();
+  await server.start();
+  expect((await answer).stopReason).toBe("end_turn");
+  expect(text()).toBe("Half of it. done");
+  await until(async () => await state("first") === "completed", "the instruction to be continued");
+  expect(prompts().slice(2)).toEqual([isContinue, isContinue]);
+  expect((await server.db.prisma.interruptedTurn.findMany()).map(({ reason }) => reason)).toEqual(["update", "update"]);
+
+  await server.stop();
+  await startHost();
+  const client = await AgentHostClient.connect(agentHostFolder(config.machine.installation.root));
+  expect(client.openTurns).toEqual([]);
+  client.close();
 }, LIMIT);
 
 test("a question is asked again when the server comes back, and its answer reaches the agent", async () => {

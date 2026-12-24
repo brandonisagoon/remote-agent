@@ -3,6 +3,9 @@ import path from "node:path";
 
 import type { AgentHost, AgentHostEvent, OpenTurn } from "../types/runtime/agent-host.ts";
 
+/** The host is down, and the request wasn't one that can wait for as long as it takes. */
+export class AgentHostUnavailable extends Error {}
+
 /** One JSON object per line, over the agent host's Unix socket. */
 export const HOST_PROTOCOL = 1;
 
@@ -23,13 +26,14 @@ export type ToServer =
   | { type: "reply"; requestId: string; result?: unknown; error?: string }
   | { type: "event"; event: NumberedHostEvent };
 
-export type NumberedHostEvent = AgentHostEvent & { number: number };
+export type NumberedHostEvent = AgentHostEvent & { number: number; hostId: string };
 
 /** Each host has a folder of its own. macOS allows 104 bytes for a socket's path, so its name is short. */
 export function agentHostFolder(installRoot: string): string {
   return path.join(installRoot, "hosts", "1");
 }
 
+export const agentHostStore = (folder: string) => path.join(folder, "host.sqlite");
 export const agentHostSocket = (folder: string) => path.join(folder, "host.sock");
 
 export function agentHostIsRunning(folder: string): Promise<boolean> {

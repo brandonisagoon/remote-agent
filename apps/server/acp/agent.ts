@@ -16,7 +16,8 @@ import type {
   AgentSessionRuntime,
 } from "../../../types/runtime/index.ts";
 import { acpLog } from "./log.ts";
-import { ReceivedSchema, type TurnFollower } from "./turn-follower.ts";
+import { TURN_INTERRUPTED } from "../services/sessions/turn-ids.ts";
+import { noteReceived, ReceivedSchema, type Received, type TurnFollower } from "./turn-follower.ts";
 
 const PROVIDER_ID = "provider";
 const MODEL_ID = "model";
@@ -328,36 +329,48 @@ export class RemoteAgentAcpAgent implements acp.Agent {
         return { action: "cancel" };
       }
     };
-    const { remoteAgentRequestId: requestId, remoteAgentReceived: received } = bridgeMeta(params);
-    if (this.turns && requestId && received) {
-      const cancel = new AbortController();
-      this.followedTurns.set(params.sessionId, cancel);
-      try {
-        const result = await this.turns.follow({
-          sessionId: params.sessionId, requestId, prompt: message, received, cancelled: cancel.signal, closed: this.connection.signal, onElicitation,
-          onUpdate: (event) => this.sendUpdate(params.sessionId, event),
-        });
-        if (result) return this.promptResponse(result);
-      } finally { this.followedTurns.delete(params.sessionId); }
+    const { remoteAgentRequestId, remoteAgentReceived } = bridgeMeta(params);
+    let requestId = remoteAgentRequestId;
+    let received = requestId ? remoteAgentReceived : undefined;
+    while (true) {
+      if (this.turns && requestId && received) {
+        const followed = await this.followTurn({ sessionId: params.sessionId, requestId, prompt: message, received, onElicitation });
+        if (!("sendAs" in followed)) return this.promptResponse(followed);
+        requestId = followed.sendAs;
+      }
+      const turn = this.runtime.startTurn({ requestId, sessionId: params.sessionId, text: message, mode: "prompt", onElicitation });
+      const ran = await this.runTurn(params.sessionId, turn);
+      // The agent host stopped, but this server didn't, and it continues the turn.
+      const goesOn = this.turns && this.runtime.turnsOutliveServer && ran.result.stopReason === TURN_INTERRUPTED && !this.connection.signal.aborted;
+      if (!goesOn) return this.promptResponse(ran.result);
+      ({ requestId } = turn);
+      ({ received } = ran);
     }
-    const turn = this.runtime.startTurn({
-      requestId,
-      sessionId: params.sessionId,
-      text: message,
-      mode: "prompt",
-      onElicitation,
-    });
+  }
+
+  private async followTurn(input: Pick<Parameters<TurnFollower["follow"]>[0], "sessionId" | "requestId" | "prompt" | "received" | "onElicitation">) {
+    const cancel = new AbortController();
+    this.followedTurns.set(input.sessionId, cancel);
+    try {
+      return await this.turns!.follow({
+        ...input, cancelled: cancel.signal, closed: this.connection.signal, onUpdate: (event) => this.sendUpdate(input.sessionId, event),
+      });
+    } finally { this.followedTurns.delete(input.sessionId); }
+  }
+
+  private async runTurn(sessionId: string, turn: AgentRuntimeTurn): Promise<{ result: AgentRuntimeTurnResult; received: Received }> {
+    const received: Received = { turnId: null, index: -1, text: "" };
     this.turns?.started(turn.requestId, turn.result);
-    this.activeTurns.set(params.sessionId, turn);
+    this.activeTurns.set(sessionId, turn);
     try {
       for await (const event of turn.events) {
-        if (event.kind === "update") await this.sendUpdate(params.sessionId, event);
+        if (event.kind !== "update") continue;
+        await this.sendUpdate(sessionId, event);
+        noteReceived(received, event.update, event.id);
       }
-      return this.promptResponse(await turn.result);
+      return { result: await turn.result, received };
     } finally {
-      if (this.activeTurns.get(params.sessionId) === turn) {
-        this.activeTurns.delete(params.sessionId);
-      }
+      if (this.activeTurns.get(sessionId) === turn) this.activeTurns.delete(sessionId);
     }
   }
 

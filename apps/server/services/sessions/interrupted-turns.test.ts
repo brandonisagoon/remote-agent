@@ -6,7 +6,7 @@ import { testConfig } from "../../../../test-support/config.ts";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
 import { CLEANUP_INSTRUCTION } from "../tasks/cleanup-inbox.ts";
 import { deliverInstructions, queueInstruction } from "./inbox.ts";
-import { continueInterruptedTurns, recoverCrashedTurns, sessionsToWaitFor } from "./interrupted-turns.ts";
+import { continuationFor, continueInterruptedTurns, currentAttempt, firstAttempt, recoverCrashedTurns, sessionsToWaitFor } from "./interrupted-turns.ts";
 
 let db: TestDatabase;
 beforeEach(async () => { db = await createTestDatabase(); });
@@ -58,6 +58,35 @@ test("a message the agent never got is sent as it was", async () => {
   await Bun.sleep(50);
   expect(runtime.sentMessages).toMatchObject([{ requestId: "work", text: "original" }]);
   expect(await db.prisma.interruptedTurn.count()).toBe(0);
+});
+
+test("with an agent host, a message the agent never got is sent with a new turn ID each time", async () => {
+  const runtime = Object.assign(createFakeAgentRuntime([{ id: "one" }]), { turnsOutliveServer: true });
+  runtime.turnWasSent = async () => false;
+  await addSession("one");
+  await db.prisma.runtimeSourceMessage.create({ data: { id: "source", provider: "linear", connectionId: "fixture", repositoryId: "repo", machineId: "air", resourceId: "issue", resourceIdentifier: "DRA-1",
+    commentId: "comment", threadRootId: "comment", authorId: "owner", body: "original", presentation: {}, sessionId: "one", requestId: "work", state: "processing" } });
+  await db.prisma.runtimeInstruction.create({ data: { id: "work", sessionId: "one", text: "original", state: "dispatching", executionRequestId: "work" } });
+  const attempts: string[] = [];
+  for (let lost = 0; lost < 3; lost++) {
+    await recoverCrashedTurns(db.prisma);
+    await continueInterruptedTurns(db.prisma, runtime, config);
+    expect(await instruction("work")).toMatchObject({ state: "queued", executionRequestId: null });
+    const attempt = await currentAttempt(db.prisma, "work");
+    expect(attempt).toMatch(/^work:retry:[^:]+:resend$/);
+    expect(await firstAttempt(db.prisma, attempt)).toBe("work");
+    attempts.push(attempt);
+    await db.prisma.runtimeInstruction.update({ where: { id: "work" }, data: { state: "dispatching", executionRequestId: attempt } });
+  }
+  expect(new Set(attempts).size).toBe(3);
+  // It never ran, so it isn't stopped for crashing twice.
+  expect((await db.prisma.interruptedTurn.findMany()).map(({ state, attempts }) => [state, attempts])).toEqual([["continued", 0], ["continued", 0], ["continued", 0]]);
+
+  // Once it did run, it's continued as usual.
+  runtime.turnWasSent = async () => true;
+  await recoverCrashedTurns(db.prisma);
+  await continueInterruptedTurns(db.prisma, runtime, config);
+  expect(await continuationFor(db.prisma, await instruction("work"))).toMatchObject({ requestId: expect.stringMatching(/^work:retry:[^:]+$/), text: expect.stringContaining("The server restarted") });
 });
 
 test("a linked thread whose agent was still starting gets its first message again", async () => {
@@ -139,6 +168,10 @@ test("an update waits for merges, cleanups and tasks approved for merging", asyn
     await mark(id, "completion-contract", `owner:${task.id}`, { boundary }, "contract");
   }
   expect((await sessionsToWaitFor(db.prisma, runtime)).sort()).toEqual(["approved", "cleanup", "merge"]);
+  // With an agent host, only when that stops too.
+  const hosted = Object.assign(runtime, { turnsOutliveServer: true });
+  expect(await sessionsToWaitFor(db.prisma, hosted)).toEqual([]);
+  expect((await sessionsToWaitFor(db.prisma, hosted, true)).sort()).toEqual(["approved", "cleanup", "merge"]);
 });
 
 test("the migration leaves deliveries that were already unknown to the owner", async () => {

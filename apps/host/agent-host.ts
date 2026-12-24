@@ -306,7 +306,13 @@ export class AcpxAgentHost implements AgentHost {
 
   private async runTurn(turnId: string, sessionId: string, provider: ReturnType<typeof createAcpRuntime>, handle: AcpRuntimeHandle, turn: AcpRuntimeTurn): Promise<HostTurnResult> {
     try {
-      await turn.promptStarted;
+      try {
+        await turn.promptStarted;
+      } catch (error) {
+        // Also if it was cancelled before the agent got the prompt.
+        if ((await turn.result).status !== "cancelled") throw error;
+        return { status: "cancelled", stopReason: "cancelled", session: await this.sessionStatus(provider, handle) };
+      }
       this.emit({ kind: "turnStarted", sessionId, turnId, at: Date.now() });
       for await (const event of turn.events) {
         for (const update of await this.toAcpUpdates(sessionId, provider, handle, event)) {

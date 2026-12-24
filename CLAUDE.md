@@ -131,13 +131,15 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   server sends that session one "check, then carry on" message before anything
   queued, never the original again. Two crashes in a row stop it with a comment.
   Owner pause and closure win. A Delta turn isn't cut off: `/reattach` collects its answer.
-  With an agent host, only the host stopping cuts off a turn.
+  With an agent host, only the host stopping cuts off a turn. If the host accepted a turn whose
+  agent never got the message, it's sent again with a new turn ID (`currentAttempt`), because
+  the host answers a repeated ID from what it saved.
 - **Updates** (`management/deploy.ts`) pause new turns (`management/pause.ts`), wait
   for merges and cleanups only, build while the other turns run, and restart.
   An agent asks for one with `request_update`, which returns straight away.
-  With an agent host there's nothing to wait for. `management/agent-host.ts` installs or removes
-  it to match the config, and otherwise leaves it running on its own copy of the app, so an
-  update doesn't change the host yet.
+  With an agent host there's nothing to wait for, unless it's being turned off. `management/agent-host.ts`
+  installs or removes it to match the config, and otherwise leaves it running on its own copy of the
+  app, so an update doesn't change the host yet. After it's turned off, the server continues its open turns.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
   delivery (`start-session` | `message-session`). Matched in the webhook

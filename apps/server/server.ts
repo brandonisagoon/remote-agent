@@ -15,7 +15,7 @@ import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
 import { startDeltaThreadWatchers } from "./services/delta/thread-watcher.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
-import { recoverCrashedTurns } from "./services/sessions/interrupted-turns.ts";
+import { recoverCrashedTurns, takeOverFromHost } from "./services/sessions/interrupted-turns.ts";
 import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
 import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
 import { startLinearCatchUp } from "./integrations/linear/catch-up.ts";
@@ -36,6 +36,7 @@ const callbackRecovery = await recoverInterruptedCallbacks({ prisma }).catch(err
 if (callbackRecovery.repaired.length || callbackRecovery.blocked.length) console.warn(`Tooling callback recovery: ${JSON.stringify(callbackRecovery)}`);
 const hostFolder = agentHostFolder(config.installRoot);
 if (!config.agentHost && await agentHostIsRunning(hostFolder)) throw new Error(`An agent host is still running in ${hostFolder}. Stop it before this server runs agents itself`);
+if (!config.agentHost) await takeOverFromHost(prisma, hostFolder);
 const agentHost = config.agentHost ? await AgentHostClient.connect(hostFolder) : undefined;
 await recoverCrashedTurns(prisma, agentHost?.openTurns.map(({ turnId }) => turnId));
 const agentRuntime = createAcpxSessionRuntime(prisma, config, {

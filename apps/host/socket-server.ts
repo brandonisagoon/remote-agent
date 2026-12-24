@@ -2,7 +2,7 @@ import { chmodSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 
 import { HOST_PROTOCOL, readMessages, writeMessage, type HostMethod, type ToHost, type ToServer } from "../../lib/agent-host.ts";
-import type { AgentHost, StartTurnRequest } from "../../types/runtime/agent-host.ts";
+import type { AgentHost, ConfirmEventsRequest, StartTurnRequest } from "../../types/runtime/agent-host.ts";
 import type { HostStore } from "./store.ts";
 
 /** These change nothing, so asking again is fine. */
@@ -77,7 +77,7 @@ export class HostSocketServer {
   }
 
   private async run(method: HostMethod, request: { requestId: string }): Promise<unknown> {
-    if (method === "confirmEvents") return this.store.confirm((request as Parameters<NonNullable<AgentHost["confirmEvents"]>>[0]).numbers);
+    if (method === "confirmEvents") return this.store.confirm(request as ConfirmEventsRequest);
     if (method === "startTurn") return await this.startTurn(request as StartTurnRequest);
     const result = await (this.host[method] as (request: object) => Promise<unknown>)(request);
     if (!NOT_REMEMBERED.has(method)) this.store.saveReply(request.requestId, result);

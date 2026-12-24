@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-import { agentHostSocket } from "../../lib/agent-host.ts";
+import { agentHostSocket, agentHostStore } from "../../lib/agent-host.ts";
 import { acquireProcessLock, processLockPath } from "../../lib/process-lock.ts";
 import { AcpxAgentHost } from "./agent-host.ts";
 import { HostSocketServer } from "./socket-server.ts";
@@ -20,7 +20,7 @@ if (!folder || !stateDir || !installRoot) throw new Error("--folder, --acpx-stat
 mkdirSync(folder, { recursive: true });
 chmodSync(folder, 0o700);
 const lock = acquireProcessLock(processLockPath("host", [path.resolve(stateDir)]), `the agents in ${stateDir}`);
-const store = new HostStore(path.join(folder, "host.sqlite"));
+const store = new HostStore(agentHostStore(folder));
 store.interruptRunningTurns();
 store.prune();
 setInterval(() => store.prune(), PRUNE_MS);
