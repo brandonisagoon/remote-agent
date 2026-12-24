@@ -233,7 +233,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
         running.add(receipt.id);
         void (async () => {
           try {
-            const turn = runtime.startTurn({ sessionId: receipt.sessionId, requestId, text: (toolingTurn?.text ?? receipt.text) + (receipt.sourceMessageId ? sourceReplyInstructions(receipt.sourceMessageId) : ""), beforeStart: async () => {
+            const turn = runtime.startTurn({ sessionId: receipt.sessionId, requestId, text: (toolingTurn?.text ?? receipt.text) + (receipt.sourceMessageId ? sourceReplyInstructions(receipt.sourceMessageId, session.agent) : ""), beforeStart: async () => {
               if (!(await sourceAuthorityAllows(prisma, config, receipt))) return false;
               return prisma.$transaction(async (tx) => {
               const currentTask = await tx.remoteTask.findUnique({ where: { worktreePath: session.cwd } });

@@ -227,7 +227,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         },
       },
       agentRegistry: createAgentRegistry({
-        overrides: { ...bundledAgentCommands(), ...this.config.acpxAgentCommands },
+        overrides: agentCommands(this.config),
       }),
       // Sessions run unattended; agents get their tool requests approved.
       permissionMode: "approve-all",
@@ -768,7 +768,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     if (this.recoveringSessions.has(sessionId)) throw new Error("Session is being reconciled");
     const handle = this.handles.get(sessionId);
     if (handle) await this.runtimeFor(sessionId).close({ handle, reason });
-    else {
+    else if (!isUnusedLink(session)) {
       // A confirmed cleanup can close its original logical session after a
       // restart without spawning a provider inside the now-retired checkout.
       const record = await this.loadRecord(session);
@@ -782,6 +782,23 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     });
     this.handles.delete(session.id);
     this.runtimes.delete(session.id);
+  }
+
+  async moveSession(sessionId: string, cwd: string): Promise<void> {
+    if (this.recoveringSessions.has(sessionId) || this.turnChains.has(sessionId)) throw new Error("Session has a message in progress");
+    // Refuses new turns until the move is done.
+    this.recoveringSessions.add(sessionId);
+    try {
+      const session = await this.requireOpenSession(sessionId);
+      const handle = this.handles.get(sessionId);
+      if (handle) await this.runtimeFor(sessionId).close({ handle, reason: "Session moved to another folder", discardPersistentState: false });
+      this.handles.delete(sessionId);
+      this.runtimes.delete(sessionId);
+      // acpx only resumes a record from the same folder.
+      const record = await this.loadRecord(session);
+      if (record) await this.store.save({ ...record, cwd });
+      await this.prisma.runtimeSession.update({ where: { id: sessionId }, data: { cwd, worktreePath: cwd } });
+    } finally { this.recoveringSessions.delete(sessionId); }
   }
 
   async output(sessionId: string): Promise<string | null> {
@@ -970,6 +987,10 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       agent: session.agent,
       mode: "persistent",
       cwd: executionCwd ?? session.cwd,
+      ...(isUnusedLink(session) ? {
+        resumeSessionId: session.acpxSessionId!,
+        sessionOptions: { env: sessionEnvironment(session.id, this.config, bundledAgentEnvironment(session.agent, this.config)) },
+      } : {}),
     });
     this.handles.set(session.id, handle);
     await this.attachStartedProvider(provider, handle, {
@@ -1144,6 +1165,15 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     await recordSourceLifecycle(this.prisma, saved);
     await this.emit(saved);
   }
+}
+
+export function agentCommands(config: Pick<ServerConfig, "acpxAgentCommands">): Partial<Record<ProviderId, string[]>> {
+  return { ...bundledAgentCommands(), ...config.acpxAgentCommands };
+}
+
+/** A linked thread that hasn't had a message yet, so acpx has no record of it and no process was started. */
+function isUnusedLink(session: AgentRuntimeSession): boolean {
+  return !session.acpxRecordId && Boolean(session.acpxSessionId);
 }
 
 /** acpx knows the other providers' adapters. These run from this checkout. acpx only

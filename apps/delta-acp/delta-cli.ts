@@ -20,7 +20,8 @@ export interface DeltaItem {
 
 /** The `thread watch` events we use. Delta sends others, which are skipped. */
 export type DeltaEvent =
-  | { type: "ready" | "live" }
+  | { type: "ready"; thread_id: string }
+  | { type: "live" }
   | { type: "item"; item: DeltaItem }
   | { type: "item.append"; id: string; text: string }
   | { type: "turn"; state: "idle" | "running" };

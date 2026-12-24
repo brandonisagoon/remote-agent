@@ -4,7 +4,7 @@ import { testConfig } from "../../../../test-support/config.ts";
 import { createFakeAgentRuntime } from "../../../../test-support/agent-runtime.ts";
 import { beginRuntimeSession } from "./runtime-registry.ts";
 import { queueInstruction, deliverInstructions } from "./inbox.ts";
-import { recordSourceMessage, recordSourceLifecycle, prepareSourceReply, projectSourceReply, replyToSource, readReplyContext, bindSourceTurn } from "./source-messages.ts";
+import { recordSourceMessage, recordSourceLifecycle, prepareSourceReply, projectSourceReply, replyToSource, readReplyContext, bindSourceTurn, sourceReplyInstructions } from "./source-messages.ts";
 import { reconcileSourceMessages, reconcileControlNotices } from "../../integrations/linear/message-delivery.ts";
 import { deliverMessageControls } from "./message-controls.ts";
 import { handleReactionWebhook } from "../../integrations/linear/webhooks/reaction/handler.ts";
@@ -383,4 +383,10 @@ test("a page of controls awaiting absent comments cannot starve a ready steering
     repositoryId: config.activeRepositoryId, machineId: config.machine, authorId: "owner", commentId: `absent-${index}`, createdAt: at })) });
   await source(); await control(); await deliverMessageControls(db.prisma, runtime);
   expect((await db.prisma.runtimeMessageControl.findUniqueOrThrow({ where: { id: "control" } })).state).toBe("unsupported");
+});
+
+test("only an agent that has the reply tool is told to use it", () => {
+  expect(sourceReplyInstructions("comment-one", "claude")).toContain("reply_to_source");
+  expect(sourceReplyInstructions("comment-one", "delta")).not.toContain("reply_to_source");
+  expect(sourceReplyInstructions("comment-one", "delta")).toContain("[Reply context comment-one]");
 });

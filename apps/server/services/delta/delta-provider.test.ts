@@ -10,6 +10,7 @@ import type { AgentSessionRuntime, ProviderId } from "../../../../types/runtime/
 import { createApp } from "../../app.ts";
 import { createAcpxSessionRuntime } from "../../transports/acpx/session-runtime.ts";
 import { delegateSession } from "../launches/delegate.ts";
+import { fetchRouteCandidates, isEligibleCandidate } from "../sessions/selection/find-candidates.ts";
 
 /** The real server routes, acpx and delta-acp; only the Delta CLI is fake. */
 const FAKE_DELTA = path.resolve(import.meta.dir, "../../../../test-support/fake-delta.ts");
@@ -86,7 +87,7 @@ const calls = (command: string): string[][] => {
     ? readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line).args as string[]).filter((args) => args.join(" ").startsWith(command))
     : [];
 };
-const sent = (count: number) => until(() => calls("thread send").length >= count && readFileSync(path.join(fake, "events.jsonl"), "utf8").includes(`"sent-${count}"`));
+const sent = (count: number) => until(() => calls("thread send").length >= count && existsSync(path.join(fake, "events.jsonl")) && readFileSync(path.join(fake, "events.jsonl"), "utf8").includes(`"sent-${count}"`));
 const idle = (id: string) => until(async () =>
   (await runtime.getSession(id))?.status === "idle" && runtime.observeSessionActivity!(id).state === "unknown");
 
@@ -175,6 +176,209 @@ describe("a Delta session", () => {
 
     expect(await runtime.switchAgent(sessionId, "codex")).toMatchObject({ agent: "codex" });
     expect((await threadLinks(sessionId))[0]!.endedAt).not.toBeNull();
+  });
+});
+
+describe("linking a thread that's already running", () => {
+  const checkout = (name: string, branch = "fix-art-1") => {
+    const folder = path.join(root, name);
+    mkdirSync(folder, { recursive: true });
+    Bun.spawnSync(["git", "init", "-q", "-b", branch], { cwd: folder });
+    return folder;
+  };
+  const link = async (extra: object = {}) => {
+    const response = await request("/api/sessions/link", {
+      issue: "ART-1", provider: "delta", nativeSessionId: "main-thread", worktreePath: path.join(root, "project"),
+      branch: "fix-art-1", machine: config.machine, ...extra,
+    });
+    return { status: response.status, ...((await response.json()) as { sessionId: string; error: string; openSessionId?: string }) };
+  };
+  const oldConversation = (state: "running" | "idle") => emit(
+    { type: "item", item: { id: "old-user", kind: "user_message", content: { text: "old question" } } },
+    { type: "item", item: { id: "old", kind: "agent_message", content: { text: "old answer" } } },
+    { type: "turn", state, turn_id: null },
+  );
+  const comment = async (sessionId: string, count: number, text: string) => {
+    await runtime.enqueue({ sessionId, text: `comment ${count}`, requestId: `comment-${count}` });
+    await sent(count);
+    answer(`answer-${count}`, text);
+    await until(async () => (await db.prisma.runtimeInstruction.findUnique({ where: { id: `comment-${count}` } }))?.state === "completed");
+  };
+  const ownThreads = () => calls("thread create").filter((args) => !args.includes("--source"));
+
+  beforeEach(() => void checkout("project"));
+
+  test("only reads the thread, and makes a session that the issue's comments go to", async () => {
+    oldConversation("running");
+    const { status, sessionId } = await link({ connectionId: config.activeConnectionId });
+    expect(status).toBe(201);
+    expect([...calls("thread"), ...calls("worktree")]).toEqual([["thread", "watch", "main-thread"]]);
+
+    expect(await runtime.getSession(sessionId)).toMatchObject({ agent: "delta", status: "idle", role: "primary", lifecycle: "persistent", acpxRecordId: null });
+    const links = await db.prisma.runtimeSessionResourceLink.findMany({ where: { runtimeSessionId: sessionId }, orderBy: { provider: "asc" } });
+    expect(links).toMatchObject([
+      { provider: "delta", connectionId: "local", resourceType: "thread", externalId: "main-thread", relationship: "runs", endedAt: null },
+      { provider: "linear", connectionId: config.activeConnectionId, resourceType: "issue-identifier", externalId: "ART-1", relationship: "handles", endedAt: null },
+    ]);
+    const candidates = await fetchRouteCandidates(config, db.prisma, "ART-1");
+    expect(candidates.filter((candidate) => isEligibleCandidate(config, candidate)).map((candidate) => candidate.agentIssueId)).toEqual([sessionId]);
+  });
+
+  test("comments are answered in that thread without its history, also after a restart", async () => {
+    oldConversation("idle");
+    const { sessionId } = await link();
+    await comment(sessionId, 1, "first");
+    expect(await runtime.output(sessionId)).toBe("first");
+    expect(await runtime.history(sessionId)).toEqual([{ role: "user", text: "comment 1" }, { role: "agent", text: "first" }]);
+
+    await idle(sessionId);
+    await runtime.shutdown();
+    answer("in-the-app", "typed in Delta meanwhile");
+    start();
+    expect((await link()).sessionId).toBe(sessionId);
+    await comment(sessionId, 2, "second");
+    expect(await runtime.output(sessionId)).toBe("second");
+    expect(ownThreads()).toEqual([]);
+    expect(await threadLinks(sessionId)).toHaveLength(1);
+  }, 20_000);
+
+  test("a comment waits for the thread's own turn", async () => {
+    oldConversation("running");
+    const { sessionId } = await link();
+    await runtime.enqueue({ sessionId, text: "comment", requestId: "comment" });
+    await until(async () => (await runtime.getSession(sessionId))?.status === "active");
+    await Bun.sleep(1000);
+    expect(calls("thread send")).toEqual([]);
+    emit({ type: "turn", state: "idle", turn_id: null });
+    await sent(1);
+    answer("new", "new answer");
+    await idle(sessionId);
+    expect(await runtime.output(sessionId)).toBe("new answer");
+  }, 20_000);
+
+  test("linking again, even at once, gives the same session", async () => {
+    const both = await Promise.all([link(), link()]);
+    expect(both.map(({ status }) => status).sort()).toEqual([200, 201]);
+    expect(both[0]!.sessionId).toBe(both[1]!.sessionId);
+    expect(await db.prisma.runtimeSession.count()).toBe(1);
+  });
+
+  test("a launched session's thread is already linked", async () => {
+    const sessionId = await launchAndAnswer();
+    expect(await link()).toMatchObject({ status: 200, sessionId });
+  });
+
+  test("an issue with another open session is refused, or replaces it", async () => {
+    const { sessionId: old } = (await (await launch("codex")).json()) as { sessionId: string };
+    await until(async () => (await runtime.output(old)) !== null);
+    await idle(old);
+    const refused = await link();
+    expect(refused).toMatchObject({ status: 409, openSessionId: old });
+    expect(refused.error).toContain(`ART-1 already has an open session: ${old}`);
+
+    // The old session stays open when the thread can't be linked.
+    expect((await link({ replace: true, nativeSessionId: "no-thread" })).status).toBe(502);
+    expect(await runtime.getSession(old)).toMatchObject({ status: "idle" });
+
+    expect((await link({ replace: true })).status).toBe(201);
+    expect(await runtime.getSession(old)).toMatchObject({ status: "closed" });
+  }, 20_000);
+
+  test("a thread that belongs to another issue is refused, or moves to the new one", async () => {
+    const { sessionId } = await link();
+    expect(await link({ issue: "ART-2" })).toMatchObject({ status: 409, openSessionId: sessionId });
+    const moved = await link({ issue: "ART-2", replace: true });
+    expect(moved.status).toBe(201);
+    expect(await runtime.getSession(sessionId)).toMatchObject({ status: "closed" });
+  });
+
+  test("a thread that moved folder keeps its session", async () => {
+    const { sessionId } = await link();
+    const second = checkout("second", "other-branch");
+    expect(await link({ worktreePath: second, branch: "other-branch" })).toMatchObject({ status: 200, sessionId });
+    await comment(sessionId, 1, "first");
+    await idle(sessionId);
+
+    const third = checkout("third");
+    expect(await link({ worktreePath: third })).toMatchObject({ status: 200, sessionId });
+    expect(await runtime.getSession(sessionId)).toMatchObject({ cwd: third, worktreePath: third, status: "idle" });
+    await comment(sessionId, 2, "second");
+    expect((await runtime.history(sessionId)).map(({ text }) => text)).toEqual(["comment 1", "first", "comment 2", "second"]);
+    expect(ownThreads()).toEqual([]);
+  }, 20_000);
+
+  test("a thread can't move folder while it's answering a comment", async () => {
+    const { sessionId } = await link();
+    await runtime.enqueue({ sessionId, text: "comment" });
+    await sent(1);
+    expect((await link({ worktreePath: checkout("second") })).error).toContain("is answering a message");
+    answer("a", "done");
+    await idle(sessionId);
+  }, 20_000);
+
+  test("connects to the mirror that session events made", async () => {
+    const mirror = await db.prisma.sessionMirror.create({ data: { sessionKey: "main-thread", externalId: "agent-issue" } });
+    const { sessionId } = await link();
+    expect(await db.prisma.runtimeSession.findUnique({ where: { id: sessionId } })).toMatchObject({ sessionMirrorId: mirror.id });
+
+    // The mirror follows the thread to its next session.
+    const { sessionId: next } = await link({ issue: "ART-2", replace: true });
+    expect(await db.prisma.runtimeSession.findUnique({ where: { id: next } })).toMatchObject({ sessionMirrorId: mirror.id });
+    expect(await db.prisma.sessionMirror.count()).toBe(1);
+  });
+
+  test("closing leaves the thread alone, and it can be linked again", async () => {
+    oldConversation("running");
+    const { sessionId } = await link();
+    expect((await request(`/api/sessions/${sessionId}/close`, {})).status).toBe(200);
+    expect(await runtime.getSession(sessionId)).toMatchObject({ status: "closed" });
+
+    // Also with a comment that's waiting for the thread's own turn.
+    const { status, sessionId: next } = await link();
+    expect(status).toBe(201);
+    expect(next).not.toBe(sessionId);
+    await runtime.enqueue({ sessionId: next, text: "comment" });
+    await until(async () => (await runtime.getSession(next))?.status === "active");
+    await Bun.sleep(500);
+    expect((await request(`/api/sessions/${next}/close`, {})).status).toBe(200);
+    expect(calls("thread").map((args) => args[1]).filter((name) => ["stop", "send", "delete", "archive"].includes(name!))).toEqual([]);
+  }, 20_000);
+
+  test("closing during an answer stops that answer only", async () => {
+    const { sessionId } = await link();
+    await runtime.enqueue({ sessionId, text: "comment" });
+    await sent(1);
+    emit({ type: "turn", state: "running", turn_id: "t" });
+    await until(async () => (await runtime.getSession(sessionId))?.status === "active");
+    await Bun.sleep(200);
+    expect((await request(`/api/sessions/${sessionId}/close`, {})).status).toBe(200);
+    await until(() => calls("thread stop").length > 0);
+    await Bun.sleep(300);
+    expect(calls("thread stop")).toEqual([["thread", "stop", "main-thread"]]);
+    expect(calls("thread delete")).toEqual([]);
+  }, 20_000);
+
+  test("says what's wrong", async () => {
+    for (const provider of ["codex", "claude"]) {
+      expect(await link({ provider })).toMatchObject({ status: 400, error: expect.stringContaining("Only Delta threads can be linked") });
+    }
+    expect((await link({ branch: "another" })).error).toContain("is on fix-art-1, not another");
+    expect((await link({ worktreePath: path.join(root, "missing") })).error).toContain("Couldn't read the branch");
+    expect((await link({ worktreePath: "/elsewhere" })).error).toContain("not inside a configured repository");
+    expect((await link({ worktreePath: "project" })).status).toBe(400);
+    expect((await link({ machine: "macbook-pro" })).error).toContain("Link the thread on macbook-pro");
+    expect((await link({ nativeSessionId: "no-thread" })).error).toContain("Couldn't open Delta thread no-thread");
+    writeFileSync(path.join(fake, "signed-out"), "");
+    expect((await link()).error).toContain("Delta is signed out");
+    expect(await db.prisma.runtimeSession.count()).toBe(0);
+  });
+
+  test("refuses an issue whose comments would go somewhere else", async () => {
+    await db.prisma.remoteTask.create({ data: {
+      requestKey: "task", repositoryId: config.repository.id, machineId: config.machine, connectionId: config.activeConnectionId,
+      issueIdentifier: "ART-1", branchName: "fix-art-1", toolingRoot: root, toolingRevision: "none",
+    } });
+    expect(await link()).toMatchObject({ status: 409, error: expect.stringContaining("ART-1 has an open task") });
   });
 });
 

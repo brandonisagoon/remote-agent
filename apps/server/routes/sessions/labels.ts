@@ -12,6 +12,7 @@ import {
   registerThread,
   unregisterThread,
 } from "../../services/sessions/threads.ts";
+import { closeSession } from "../../services/sessions/close.ts";
 import { delegateSession } from "../../services/launches/delegate.ts";
 
 const DelegateSchema = z.object({
@@ -76,30 +77,8 @@ routes.post("/:sessionId/close", async (c) => {
     ? body.reason.trim()
     : "Closed by operator";
   const sessionId = c.req.param("sessionId");
-  const session = await c.get("prisma").runtimeSession.findUnique({
-    where: { id: sessionId },
-    include: {
-      incomingRelations: {
-        where: { endedAt: null, relationship: { in: ["spawned-by", "delegates-to"] } },
-        include: { source: true },
-      },
-    },
-  });
-  if (!session) return c.json({ error: "Session not found" }, 404);
-  const ordered = [
-    ...session.incomingRelations.map((relation) => relation.source.id),
-    session.id,
-  ];
-  let closed = 0;
-  for (const id of [...new Set(ordered)]) {
-    const current = await c.get("agentRuntime").getSession(id);
-    if (!current || current.status === "closed") continue;
-    if (current.status === "active") {
-      await c.get("agentRuntime").cancel(id, reason);
-    }
-    await c.get("agentRuntime").close(id, reason);
-    closed += 1;
-  }
+  const closed = await closeSession({ prisma: c.get("prisma"), runtime: c.get("agentRuntime"), sessionId, reason });
+  if (closed === null) return c.json({ error: "Session not found" }, 404);
   return c.json({ sessionId, closed });
 });
 

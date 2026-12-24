@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
+import { PROVIDERS } from "../../../../lib/providers.ts";
 
 const POLL_MS = 200;
 
@@ -19,6 +20,34 @@ async function readThreadId(config: Pick<ServerConfig, "installRoot">, acpSessio
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+}
+
+/** Delta has no connection; the column is required. */
+export const deltaThreadLink = (threadId: string) =>
+  ({ provider: "delta", connectionId: "local", resourceType: "thread", externalId: threadId, relationship: "runs" });
+
+/** Has delta-acp make a session for a thread that already exists, without starting its agent. Throws if it isn't there. */
+export async function adoptDeltaThread(input: {
+  config: Pick<ServerConfig, "installRoot">;
+  command: string[];
+  threadId: string;
+  cwd: string;
+}): Promise<{ sessionId: string }> {
+  const child = Bun.spawn([...input.command, "--adopt", input.threadId, "--cwd", input.cwd], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, [PROVIDERS.delta.bundledAgent!.stateDirVariable]: deltaStateDir(input.config) },
+  });
+  const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  let result: { sessionId?: string; threadId?: string; error?: { message: string } } = {};
+  try {
+    result = JSON.parse(stdout);
+  } catch {}
+  if (result.error) throw new Error(result.error.message);
+  if (!result.sessionId) throw new Error(`delta-acp couldn't open the thread. ${stderr.trim().slice(-500)}`.trim());
+  if (result.threadId !== input.threadId) throw new Error(`Use the thread's own ID: ${result.threadId}`);
+  return { sessionId: result.sessionId };
 }
 
 /**
@@ -40,14 +69,7 @@ export async function linkDeltaThread(input: {
     if (session?.agentCommand !== "delta") return null;
     const threadId = session.acpxSessionId ? await readThreadId(config, session.acpxSessionId) : null;
     if (threadId) {
-      const link = {
-        runtimeSessionId: sessionId,
-        provider: "delta",
-        connectionId: "local", // Delta has no connection; the column is required.
-        resourceType: "thread",
-        externalId: threadId,
-        relationship: "runs",
-      };
+      const link = { runtimeSessionId: sessionId, ...deltaThreadLink(threadId) };
       await prisma.runtimeSessionResourceLink.upsert({
         where: { runtimeSessionId_provider_connectionId_resourceType_externalId_relationship: link },
         create: link,

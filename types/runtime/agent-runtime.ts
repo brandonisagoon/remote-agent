@@ -172,6 +172,8 @@ export interface AgentSessionRuntime {
   ): Promise<AgentRuntimeSession>;
   cancel(sessionId: string, reason?: string): Promise<void>;
   close(sessionId: string, reason: string): Promise<void>;
+  /** The session's next message runs in another folder. Throws while one is being answered. */
+  moveSession?(sessionId: string, cwd: string): Promise<void>;
   output(sessionId: string): Promise<string | null>;
   subscribe(
     sessionId: string,
