@@ -8,6 +8,7 @@ import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import { isCurrentMergeApproval } from "../tasks/completion.ts";
 import { bindSourceTurn, sourceReplyInstructions } from "./source-messages.ts";
 import { deliverMessageControls } from "./message-controls.ts";
+import { continuationFor, continueInterruptedTurns, FRESH_CONTINUATION, TURN_INTERRUPTED } from "./interrupted-turns.ts";
 import { prepareSourceToolingTurn, recordSourceToolingFailure } from "./tooling-turn.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 
@@ -162,7 +163,7 @@ async function sourceAuthorityAllows(prisma: PrismaClient, config: ServerConfig 
 }
 
 /** Called only by the daemon that owns the runtime. A claimed instruction
- * without a terminal journal entry after restart stays unknown, not replayed. */
+ * without a terminal journal entry after restart is never sent again; interrupted-turns.ts continues it. */
 export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSessionRuntime, config?: ServerConfig) {
   if (flushing.has(runtime)) return;
   flushing.add(runtime);
@@ -172,7 +173,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
     const unsettled = await prisma.runtimeInstruction.findMany({ where: { state: { in: ["dispatching", "unknown"] } } });
     for (const receipt of unsettled) {
       if (running.has(receipt.id)) continue;
-      const requestId = await instructionRequestId(prisma, receipt);
+      const requestId = receipt.executionRequestId ?? await instructionRequestId(prisma, receipt);
       const event = await prisma.runtimeLifecycleEvent.findFirst({ where: { runtimeSessionId: receipt.sessionId, requestId, phase: { in: ["completed", "cancelled", "failed"] } }, orderBy: { sequence: "desc" } });
       if (!event && receipt.state === "unknown") continue; // Keep its original uncertainty timestamp and evidence.
       await prisma.$transaction(async (tx) => {
@@ -192,9 +193,11 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
         orderBy: { sequence: "asc" }, take: 100,
       });
       if (!queued.length) break;
-      for (const receipt of queued) {
-        if (visited.has(receipt.sessionId)) continue;
-        visited.add(receipt.sessionId);
+      for (const oldest of queued) {
+        if (visited.has(oldest.sessionId)) continue;
+        visited.add(oldest.sessionId);
+        if (await prisma.interruptedTurn.count({ where: { sessionId: oldest.sessionId, state: "pending" } })) continue;
+        const receipt = await prisma.runtimeInstruction.findFirst({ where: { sessionId: oldest.sessionId, state: "queued", id: { startsWith: FRESH_CONTINUATION } } }) ?? oldest;
         if (running.has(receipt.id)) continue;
         // Legacy callers may drain non-source instructions without config;
         // comment-origin work always requires current integration authority.
@@ -221,7 +224,8 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
           // must not prevent unrelated owners' instructions from dispatching.
           continue;
         }
-        const requestId = await instructionRequestId(prisma, receipt);
+        const continuation = await continuationFor(prisma, receipt);
+        const requestId = continuation?.requestId ?? await instructionRequestId(prisma, receipt);
         let toolingTurn: Awaited<ReturnType<typeof prepareSourceToolingTurn>> | undefined;
         try {
           if (config) toolingTurn = await prepareSourceToolingTurn({ prisma, config, receipt, requestId });
@@ -233,7 +237,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
         running.add(receipt.id);
         void (async () => {
           try {
-            const turn = runtime.startTurn({ sessionId: receipt.sessionId, requestId, text: (toolingTurn?.text ?? receipt.text) + (receipt.sourceMessageId ? sourceReplyInstructions(receipt.sourceMessageId, session.agent) : ""), beforeStart: async () => {
+            const turn = runtime.startTurn({ sessionId: receipt.sessionId, requestId, text: (continuation?.text ?? toolingTurn?.text ?? receipt.text) + (receipt.sourceMessageId && !continuation?.reattach ? sourceReplyInstructions(receipt.sourceMessageId, session.agent) : ""), beforeStart: async () => {
               if (!(await sourceAuthorityAllows(prisma, config, receipt))) return false;
               return prisma.$transaction(async (tx) => {
               const currentTask = await tx.remoteTask.findUnique({ where: { worktreePath: session.cwd } });
@@ -247,6 +251,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
             } });
             for await (const _ of turn.events) { /* Persisted lifecycle journal is authoritative on restart. */ }
             const result = await turn.result;
+            if (result.stopReason === TURN_INTERRUPTED) return; // Left as it is for the next server to continue.
             const settled = await prisma.runtimeInstruction.updateMany({ where: { id: receipt.id, state: "dispatching" }, data: { state: result.status, detail: result.error ?? null } });
             if (settled.count && receipt.sourceMessageId) await prisma.runtimeSourceMessage.update({ where: { id: receipt.sourceMessageId }, data: { state: { completed: "handled", failed: "failed", cancelled: "attention" }[result.status], projectionPending: true } });
           } catch {
@@ -279,7 +284,7 @@ export function createInstructionTick(prisma: PrismaClient, runtime: AgentSessio
       const { tracker } = await import("../../integrations/tracker/port.ts");
       if (tracker.sourceMessages.provider !== message.provider) throw new Error("Source integration is unavailable");
       return tracker.sourceMessages.validateOwner(config, prisma, message);
-    }).then(() => deliverInstructions(prisma, runtime, config)).catch(() => console.error("Instruction inbox reconciliation failed"))
+    }).then(() => continueInterruptedTurns(prisma, runtime, config)).then(() => deliverInstructions(prisma, runtime, config)).catch(() => console.error("Instruction inbox reconciliation failed"))
       .finally(() => { delivering = undefined; });
     return delivering;
   };

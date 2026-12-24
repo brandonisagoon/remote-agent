@@ -1,9 +1,10 @@
-import { appendFileSync, existsSync, mkdirSync, rmdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmdirSync, statSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { configFilePath, readConfig, type ServerConfig } from "../lib/config.ts";
 import { findExecutable, installLayout, type InstallLayout } from "./paths.ts";
+import { pauseServer, resumeServer } from "./pause.ts";
 import { runOrThrow } from "./run.ts";
 import { serverDefinition, serviceLabel, supervisor, type ServiceDefinition } from "./supervisor/index.ts";
 import { syncTree } from "./sync-tree.ts";
@@ -55,10 +56,13 @@ export interface DeployEffects {
   supervisor: typeof supervisor;
   health: typeof waitForHealth;
   settle: () => Promise<void>;
+  pause: typeof pauseServer;
+  resume: typeof resumeServer;
 }
 const deployEffects: DeployEffects = {
   run: runOrThrow, sync: syncTree, supervisor, health: waitForHealth,
   settle: () => new Promise(resolve => setTimeout(resolve, 2_000)),
+  pause: pauseServer, resume: resumeServer,
 };
 
 export async function deploy(options: { force?: boolean } = {}): Promise<DeployOutcome> {
@@ -75,6 +79,11 @@ export async function deploy(options: { force?: boolean } = {}): Promise<DeployO
   };
 
   if (!acquireLock(layout, log)) return "already-running";
+  const lock = path.join(layout.state, "deploy.lock");
+  // Waiting for merges and building can together take longer than a stale lock's age.
+  const keepingLock = setInterval(() => {
+    try { utimesSync(lock, new Date(), new Date()); } catch { /* Taken over, so there's nothing to keep. */ }
+  }, 60_000);
   try {
     return await deployLocked({
       config,
@@ -95,8 +104,9 @@ export async function deploy(options: { force?: boolean } = {}): Promise<DeployO
       log,
     }, options.force ?? false);
   } finally {
+    clearInterval(keepingLock);
     try {
-      rmdirSync(path.join(layout.state, "deploy.lock"));
+      rmdirSync(lock);
     } catch {
       // Already released (e.g. a stale-lock takeover race); nothing to do.
     }
@@ -152,14 +162,27 @@ export async function deployLocked(context: DeployContext, force: boolean): Prom
 
   log(`deploying ${previous} -> ${target}`);
 
-  if (!(await tryBuild(context, target))) {
-    log(`BUILD FAILED at ${target} — restoring ${previous}`);
+  const pause = () => context.effects.pause(context.config, { log });
+  if (!(await pause())) {
+    log("NOT DEPLOYED — a merge or cleanup is still running; try again later");
+    return "failed";
+  }
+  const built = await tryBuild(context, target);
+  // Again, because the build may have outlasted the first one.
+  if (!built || !(await pause())) {
+    log(`${built ? "NOT DEPLOYED, a merge or cleanup is still running" : `BUILD FAILED at ${target}`} — restoring ${previous}; the server kept running`);
     // Rebuild from the previous commit rather than only resetting the repo:
-    // resetting git alone leaves the app copy populated with the new,
-    // unbuildable code, and the supervisor restarts the service into it.
-    // The service must come back regardless — build() stopped it to migrate.
+    // resetting git alone leaves the app copy populated with the new code,
+    // and the supervisor would restart the service into it.
+    if (!(await tryBuild(context, previous))) log("RESTORE FAILED — the server still runs the old version, but its files need a repair before it restarts");
+    await context.effects.resume(context.config);
+    return "failed";
+  }
+
+  if (!(await stopAndMigrate(context, target))) {
+    log(`MIGRATION FAILED at ${target} — restoring ${previous}`);
     if (!(await prepareRollback(context, previous))) return "failed";
-    if ((await tryBuild(context, previous)) && (await restartAndCheck(context))) {
+    if ((await tryBuild(context, previous)) && (await stopAndMigrate(context, previous)) && (await restartAndCheck(context))) {
       log(`restored ${previous}`);
     } else if (!(await restartAndCheck(context))) {
       log("RESTORE FAILED — service is down, manual intervention required");
@@ -177,7 +200,7 @@ export async function deployLocked(context: DeployContext, force: boolean): Prom
   // against the new schema.
   log(`HEALTH CHECK FAILED after deploying ${target} — rolling back to ${previous}`);
   if (!(await prepareRollback(context, previous))) return "failed";
-  if ((await tryBuild(context, previous)) && (await restartAndCheck(context))) {
+  if ((await tryBuild(context, previous)) && (await stopAndMigrate(context, previous)) && (await restartAndCheck(context))) {
     log(`rolled back to ${previous} OK`);
   } else {
     log("ROLLBACK FAILED — service is down, manual intervention required");
@@ -185,11 +208,7 @@ export async function deployLocked(context: DeployContext, force: boolean): Prom
   return "failed";
 }
 
-/** Any failure before the service is touched leaves the running version
-    serving. Migration runs with the service STOPPED: the running process
-    holds the SQLite file open, and `migrate deploy` fails with "database is
-    locked" against a live service — which once shipped new code over a
-    silently failed migration while /health still returned 200. */
+/** Everything that can be done, and can fail, while the server is running. */
 async function tryBuild(context: DeployContext, commit: string): Promise<boolean> {
   const { layout, bun, log } = context;
   const env = { REMOTE_AGENT_CONFIG: configFilePath() };
@@ -199,13 +218,28 @@ async function tryBuild(context: DeployContext, commit: string): Promise<boolean
     context.effects.sync(layout.repo, layout.app);
     await context.effects.run(bun, ["install", "--silent"], { cwd: layout.app, env });
     await context.effects.run(bun, ["x", "prisma", "generate"], { cwd: layout.app, env });
+    await context.effects.run(bun, ["x", "tsc", "--noEmit", "-p", "tsconfig.deploy.json"], { cwd: layout.app, env });
+    return true;
+  } catch (error) {
+    log(error instanceof Error ? error.message : String(error));
+    return false;
+  }
+}
+
+/** Migration runs with the service STOPPED: the running process
+    holds the SQLite file open, and `migrate deploy` fails with "database is
+    locked" against a live service — which once shipped new code over a
+    silently failed migration while /health still returned 200. */
+async function stopAndMigrate(context: DeployContext, commit: string): Promise<boolean> {
+  const { layout, bun, log } = context;
+  const env = { REMOTE_AGENT_CONFIG: configFilePath() };
+  try {
     await context.effects.supervisor().stop(serviceLabel(context.config.serviceName));
     // The pause only gives shutdown time; the snapshot itself proves that no
     // connection remains before reading the database.
     await context.effects.settle();
     await snapshotDatabase(context, commit);
     await context.effects.run(bun, ["x", "prisma", "migrate", "deploy"], { cwd: layout.app, env });
-    await context.effects.run(bun, ["x", "tsc", "--noEmit", "-p", "tsconfig.deploy.json"], { cwd: layout.app, env });
     return true;
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));

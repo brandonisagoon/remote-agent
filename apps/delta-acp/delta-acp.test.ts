@@ -31,12 +31,12 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function start(deltaCli = FAKE_DELTA) {
+function start(deltaCli = FAKE_DELTA, environment = {}) {
   const child = Bun.spawn(["bun", MAIN, "--delta-cli", deltaCli, "--state-dir", stateDir], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
-    env: { ...process.env, FAKE_DELTA_DIR: fake, DELTA_CURRENT_THREAD_ID: "someone-elses-thread" },
+    env: { ...process.env, REMOTE_AGENT_SESSION_ID: undefined, FAKE_DELTA_DIR: fake, DELTA_CURRENT_THREAD_ID: "someone-elses-thread", ...environment },
   });
   const updates: acp.SessionUpdate[] = [];
   const connection = acp
@@ -208,6 +208,52 @@ describe("killed mid-turn", () => {
     emit(append("a", "three"), idle);
     await until(() => second.text().endsWith("three"), "the rest");
     expect(second.text()).toBe("one two three");
+  });
+
+  test("/reattach returns the whole answer once, without sending anything", async () => {
+    const sessionId = await killMidTurn();
+    const second = start(FAKE_DELTA, { REMOTE_AGENT_SESSION_ID: "session" });
+    await second.resume(sessionId);
+    expect(second.updates).toEqual([]);
+    const reply = second.prompt(sessionId, "/reattach");
+    await until(() => second.text() === "one two ", "what it had said");
+    emit(append("a", "three"), idle);
+    expect((await reply).stopReason).toBe("end_turn");
+    expect(second.text()).toBe("one two three");
+
+    // It also works when the turn is already over.
+    expect((await second.prompt(sessionId, "/reattach")).stopReason).toBe("end_turn");
+    expect(second.text()).toBe("one two threeone two three");
+    expect(calls("thread send")).toHaveLength(1);
+    await answer(second, sessionId, 2, "!");
+    expect(second.text().endsWith("three!")).toBe(true);
+  });
+
+  test("/reattach returns only its own turn when the thread has moved on", async () => {
+    const client = start();
+    const { sessionId } = await client.adopt("main-thread");
+    await client.resume(sessionId);
+    const turn = (id: string, event: { item: object }) => ({ ...event, item: { ...event.item, turn_id: id } });
+    client.prompt(sessionId, "from Linear").catch(() => {});
+    await sent();
+    emit(running, turn("t", says("a", "our answer")));
+    await until(() => client.text() === "our answer", "the turn");
+    client.kill();
+
+    const next = { ...running, turn_id: "next" };
+    emit(idle, item("theirs", "user_message", { text: "private question" }), next, turn("next", says("b", "private answer")));
+    const second = start(FAKE_DELTA, { REMOTE_AGENT_SESSION_ID: "session" });
+    await second.resume(sessionId);
+    // Answers although the owner's turn is still running.
+    expect((await second.prompt(sessionId, "/reattach")).stopReason).toBe("end_turn");
+    emit(append("b", " continued"), idle);
+    await Bun.sleep(300);
+    expect(second.text()).toBe("our answer");
+  });
+
+  test("/reattach fails if the last message never reached Delta", async () => {
+    const client = start();
+    await expect(client.prompt(await client.newSession(), "/reattach")).rejects.toThrow("the last message didn't reach Delta");
   });
 
   test("the turn can still be cancelled", async () => {

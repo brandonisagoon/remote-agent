@@ -47,6 +47,8 @@ const { app, close } = createDeltaAgent({
   delta,
   store,
   model: values.model ?? process.env.DELTA_ACP_MODEL,
+  // Remote Agent asks for a cut-off answer with /reattach, and would add what a resume sends to it.
+  holdCutOff: process.env.REMOTE_AGENT_SESSION_ID !== undefined,
   organization: values.organization ?? process.env.DELTA_ACP_ORGANIZATION,
 });
 

@@ -82,7 +82,8 @@ export const launchdSupervisor: Supervisor = {
     const file = writePlist(definition);
     // The service may be unloaded (stop() during a deploy migration), so
     // bootstrap it back rather than assuming kickstart can find it.
-    await run("launchctl", ["bootstrap", domain(), file]);
+    // That also starts it; a kickstart on top would kill it again and wait out launchd's throttle.
+    if ((await run("launchctl", ["bootstrap", domain(), file])).ok) return;
     await run("launchctl", ["kickstart", "-k", `${domain()}/${definition.label}`]);
   },
 };

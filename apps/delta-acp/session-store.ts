@@ -12,6 +12,8 @@ export interface SessionState {
   senderThreadId?: string;
   /** `thread watch` item IDs of the messages we sent. */
   sentItemIds: string[];
+  /** How many of our messages the thread had when we sent the last one. Null until it's sent. */
+  sentBefore: number | null;
   /** A turn we started hasn't ended yet, so a restarted delta-acp may still cancel it. */
   turnRunning: boolean;
   /**
@@ -30,6 +32,7 @@ export class SessionStore {
       sessionId: crypto.randomUUID(),
       cwd,
       sentItemIds: [],
+      sentBefore: null,
       turnRunning: false,
       delivered: {},
     };

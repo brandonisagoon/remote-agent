@@ -10,6 +10,7 @@ import { assertTaskOpen } from "../../services/tasks/task-state.ts";
 import { queueInstruction, deliverInstructions } from "../../services/sessions/inbox.ts";
 import { TurnCapacity } from "../../services/sessions/turn-capacity.ts";
 import { recordSourceLifecycle } from "../../services/sessions/source-messages.ts";
+import { recordInterruptedTurns, TURN_INTERRUPTED } from "../../services/sessions/interrupted-turns.ts";
 
 import type {
   AcpRuntimeEvent,
@@ -63,6 +64,9 @@ import type {
 } from "../../../../types/runtime/index.ts";
 import { PROVIDERS } from "../../../../lib/providers.ts";
 import { deltaStateDir, endDeltaThreadLinks, linkDeltaThread } from "../../services/delta/threads.ts";
+
+/** How long a stopping server waits for cancelled turns to be saved. */
+const SETTLE_TURNS_MS = 3_000;
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
   private values: T[] = [];
@@ -190,6 +194,11 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
   private readonly recoveringSessions = new Set<string>();
   private readonly releasingSessions = new Set<string>();
   private readonly capacity: TurnCapacity;
+  private pauseTimer: Timer | undefined;
+  /** Turns someone asked to cancel, so a restart mustn't continue them. */
+  private readonly cancelledTurns = new Set<string>();
+  /** Turns this server stopped because it is shutting down. */
+  private readonly interruptedTurns = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -353,6 +362,24 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       });
       throw error;
     }
+  }
+
+  pauseTurns(forMs: number): void {
+    this.capacity.pause();
+    clearTimeout(this.pauseTimer);
+    this.pauseTimer = setTimeout(() => this.resumeTurns(), forMs);
+    this.pauseTimer.unref();
+  }
+
+  resumeTurns(): void {
+    clearTimeout(this.pauseTimer);
+    this.capacity.resume();
+  }
+
+  /** acpx saves the request ID just before it sends the prompt. */
+  async turnWasSent(sessionId: string, requestId: string): Promise<boolean> {
+    const session = await this.getSession(sessionId);
+    return Boolean(session && (await this.loadRecord(session))?.lastRequestId === requestId);
   }
 
   getSession(sessionId: string): Promise<AgentRuntimeSession | null> {
@@ -548,7 +575,11 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
             }
           }
           const result = await current.result;
-          if (result.status === "failed") {
+          if (result.status !== "completed" && this.interruptedTurns.has(requestId)) {
+            // Not over: the next server continues it, so nothing is told it ended.
+            await this.refreshSessionState(session.id, handle);
+            completion.resolve({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+          } else if (result.status === "failed") {
             await updateRuntimeSessionState(this.prisma, session.id, {
               status: "error",
               recoveryDetail: result.error.message,
@@ -583,6 +614,11 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          if (this.interruptedTurns.has(requestId)) {
+            await updateRuntimeSessionState(this.prisma, session.id, { status: "idle", recoveryDetail: null });
+            completion.resolve({ status: "cancelled", stopReason: TURN_INTERRUPTED });
+            return;
+          }
           await updateRuntimeSessionState(this.prisma, session.id, {
             status: "error",
             recoveryDetail: message,
@@ -611,7 +647,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     // must settle the public result too, otherwise ACP clients hang forever.
     const chained = run.catch(async (error) => {
       const message = error instanceof Error ? error.message : String(error);
-      completion.resolve(signal.aborted ? { status: "cancelled", stopReason: "cancelled" } : { status: "failed", error: message });
+      completion.resolve(signal.aborted ? { status: "cancelled", stopReason: this.shuttingDown ? TURN_INTERRUPTED : "cancelled" } : { status: "failed", error: message });
       queue.close();
       if (!signal.aborted && !(error instanceof CleanupTransportBlockedError)) await this.prisma.runtimeSession.updateMany({
         where: { id: input.sessionId, status: { not: "closed" }, closedAt: null },
@@ -619,6 +655,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       }).catch(() => undefined);
     }).finally(() => {
       releaseCapacity?.();
+      this.cancelledTurns.delete(requestId);
       waitingForSession.delete(waiting);
       if (!waitingForSession.size) this.waitingTurns.delete(input.sessionId);
       if (this.turnChains.get(input.sessionId) === chained) {
@@ -633,6 +670,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       result: completion.promise,
       cancel: async (reason?: string) => {
         cancelled = true;
+        this.cancelledTurns.add(requestId);
         waiting.abort();
         if (current) await current.cancel({ reason });
       },
@@ -753,6 +791,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     for (const waiting of this.waitingTurns.get(sessionId) ?? []) waiting.abort();
     const active = this.activeTurns.get(sessionId);
     if (active) {
+      this.cancelledTurns.add(active.requestId);
       await active.cancel({ reason });
       return;
     }
@@ -834,11 +873,21 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     this.shuttingDown = true;
     for (const controllers of this.waitingTurns.values()) for (const waiting of controllers) waiting.abort();
     this.capacity.stop();
-    await Promise.allSettled(
-      [...this.activeTurns.values()].map((turn) =>
-        turn.cancel({ reason: "Remote Agent shutting down" }),
-      ),
-    );
+    clearTimeout(this.pauseTimer);
+    const running = [...this.activeTurns].filter(([, turn]) => !this.cancelledTurns.has(turn.requestId));
+    for (const [, turn] of running) this.interruptedTurns.add(turn.requestId);
+    await recordInterruptedTurns(this.prisma, running.map(([sessionId, turn]) => ({ sessionId, turnId: turn.requestId })), "update")
+      .catch((error) => console.error("Couldn't record the interrupted turns; the next start treats them as a crash:", error));
+    // Cancelling a Delta turn would stop it in Delta's app, which can finish it without us.
+    const delta = new Set((await this.prisma.runtimeSession.findMany({
+      where: { id: { in: running.map(([sessionId]) => sessionId) }, agentCommand: "delta" }, select: { id: true },
+    })).map(({ id }) => id));
+    const stopping = [...this.activeTurns].filter(([sessionId]) => !delta.has(sessionId));
+    await Promise.allSettled(stopping.map(([, turn]) => turn.cancel({ reason: "Remote Agent shutting down" })));
+    await Promise.race([
+      Promise.allSettled([...this.turnChains].filter(([sessionId]) => !delta.has(sessionId)).map(([, chain]) => chain)),
+      Bun.sleep(SETTLE_TURNS_MS),
+    ]);
     // Logical sessions and persistent provider conversations survive a daemon
     // restart. Only release handles this daemon owns and can prove are idle;
     // unresolved active work is never relabeled or adopted as an idle transport.

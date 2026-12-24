@@ -12,10 +12,11 @@ export function deltaStateDir(config: Pick<ServerConfig, "installRoot">): string
   return path.join(config.installRoot, "delta-acp");
 }
 
-async function readThreadId(config: Pick<ServerConfig, "installRoot">, acpSessionId: string): Promise<string | null> {
+/** The parts of delta-acp's session file that the server uses. */
+async function readSessionFile(config: Pick<ServerConfig, "installRoot">, acpSessionId: string): Promise<{ threadId?: string; sentBefore?: number | null } | null> {
   try {
     const file = path.join(deltaStateDir(config), `${encodeURIComponent(acpSessionId)}.json`);
-    return (JSON.parse(await readFile(file, "utf8")) as { threadId?: string }).threadId ?? null;
+    return JSON.parse(await readFile(file, "utf8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -50,6 +51,12 @@ export async function adoptDeltaThread(input: {
   return { sessionId: result.sessionId };
 }
 
+/** Whether delta-acp got as far as sending the last prompt to Delta. Setting up the thread can take a while.
+ * A session file that's missing proves nothing, and sending a prompt twice is worse than not at all. */
+export async function deltaPromptWasSent(config: Pick<ServerConfig, "installRoot">, acpSessionId: string | null): Promise<boolean> {
+  return acpSessionId !== null && (await readSessionFile(config, acpSessionId))?.sentBefore !== null;
+}
+
 /**
  * Saves the session's Delta thread as a resource link, and returns the thread's ID.
  *
@@ -67,7 +74,7 @@ export async function linkDeltaThread(input: {
     const lastTry = signal.aborted;
     const session = await prisma.runtimeSession.findUnique({ where: { id: sessionId } });
     if (session?.agentCommand !== "delta") return null;
-    const threadId = session.acpxSessionId ? await readThreadId(config, session.acpxSessionId) : null;
+    const threadId = session.acpxSessionId ? (await readSessionFile(config, session.acpxSessionId))?.threadId : null;
     if (threadId) {
       const link = { runtimeSessionId: sessionId, ...deltaThreadLink(threadId) };
       await prisma.runtimeSessionResourceLink.upsert({

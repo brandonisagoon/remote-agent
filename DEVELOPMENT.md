@@ -80,7 +80,8 @@ Trusted Signing) activates automatically once the CI secrets exist; without
 them the artifacts build unsigned.
 
 Deployed installations update themselves from git via `remote-agent update`
-(`management/deploy.ts`), independent of package-manager releases.
+(`management/deploy.ts`), independent of package-manager releases. Everything is built before
+the server stops, and turns that were running continue on the new version.
 
 ## Design history
 

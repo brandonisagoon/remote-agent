@@ -14,7 +14,7 @@ import { readToolingDeploymentState } from "./tooling-deployment.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
-async function fixture(failure: "build" | "health" | "restart", hooks: { beforeBuildFailure?: () => Promise<void> } = {}) {
+async function fixture(failure: "build" | "migrate" | "health" | "restart", hooks: { beforeMigrationFailure?: () => Promise<void> } = {}) {
   const db = await createTestDatabase();
   const root = mkdtempSync(path.join(tmpdir(), "deploy-recovery-"));
   cleanups.push(async () => { await db.cleanup(); rmSync(root, { recursive: true, force: true }); });
@@ -58,35 +58,55 @@ async function fixture(failure: "build" | "health" | "restart", hooks: { beforeB
         const candidate = readFileSync(path.join(layout.app, "candidate.txt"), "utf8");
         if (args.includes("migrate")) {
           events.push(`migrate:${candidate}`);
-          if (candidate === "target") await sql('CREATE TABLE CandidateMigration (value TEXT)');
-          else expect((await sql("SELECT name FROM sqlite_master WHERE name = 'CandidateMigration'")).rows).toHaveLength(0);
+          if (candidate === "target") {
+            await sql('CREATE TABLE CandidateMigration (value TEXT)');
+            if (failure === "migrate") { await hooks.beforeMigrationFailure?.(); throw new Error("synthetic migration failure"); }
+          } else expect((await sql("SELECT name FROM sqlite_master WHERE name = 'CandidateMigration'")).rows).toHaveLength(0);
         }
-        if (candidate === "target" && args.includes("tsc") && failure === "build") { await hooks.beforeBuildFailure?.(); throw new Error("synthetic build failure"); }
+        if (candidate === "target" && args.includes("tsc") && failure === "build") throw new Error("synthetic build failure");
         return "";
       },
       sync: syncTree,
       settle: async () => {},
+      pause: async () => { events.push("pause"); return true; },
+      resume: async () => { events.push("resume"); },
       supervisor: () => ({
         install: async () => { throw new Error("unexpected install"); }, uninstall: async () => { throw new Error("unexpected uninstall"); }, registered: async () => false,
         stop: async () => { events.push("stop"); },
         restart: async () => {
           events.push(`restart:${readFileSync(path.join(layout.app, "candidate.txt"), "utf8")}`);
-          if (failure !== "build") {
+          if (failure !== "migrate") {
             await sql('UPDATE ToolingSelection SET generation = 2');
             if (failure === "restart") throw new Error("restart acknowledgement lost");
           }
         },
       }),
-      health: async () => failure === "build",
+      health: async () => failure === "migrate",
     },
   };
   return { context, events, logs, db, sql, previous, target, git, root, layout };
 }
 
-test("a pre-start build failure restores a selected database and restarts the previous compatible server", async () => {
+test("a build failure leaves the server running and puts its files back", async () => {
   const f = await fixture("build");
   expect(await deployLocked(f.context, true)).toBe("failed");
-  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["stop", "migrate:target", "stop", "stop", "migrate:previous", "restart:previous"]);
+  expect(f.events, `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", "resume"]);
+  expect(f.git("rev-parse", "HEAD")).toBe(f.previous);
+  expect(readFileSync(path.join(f.layout.app, "candidate.txt"), "utf8")).toBe("previous");
+}, 60_000);
+
+test("a merge that outlasts the wait puts the update off", async () => {
+  const f = await fixture("build");
+  f.context.effects.pause = async () => false;
+  expect(await deployLocked(f.context, true)).toBe("failed");
+  expect(f.events).toEqual([]);
+  expect(f.git("rev-parse", "HEAD")).toBe(f.previous);
+}, 60_000);
+
+test("a migration failure restores a selected database and restarts the previous compatible server", async () => {
+  const f = await fixture("migrate");
+  expect(await deployLocked(f.context, true)).toBe("failed");
+  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", "pause", "stop", "migrate:target", "stop", "stop", "migrate:previous", "restart:previous"]);
   expect(f.git("rev-parse", "HEAD")).toBe(f.previous);
   expect((await readToolingDeploymentState(f.db.databaseUrl)).selections[0]?.generation).toBe(1);
   expect(f.logs.some(line => line.includes(`restored ${f.previous}`))).toBe(true);
@@ -95,7 +115,7 @@ test("a pre-start build failure restores a selected database and restarts the pr
 for (const failure of ["health", "restart"] as const) test(`${failure} failure after startup preserves admitted history and reports rollback refusal`, async () => {
   const f = await fixture(failure);
   expect(await deployLocked(f.context, true)).toBe("failed");
-  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["stop", "migrate:target", "restart:target"]);
+  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", "pause", "stop", "migrate:target", "restart:target"]);
   expect(f.git("rev-parse", "HEAD")).toBe(f.target);
   expect((await readToolingDeploymentState(f.db.databaseUrl)).selections[0]?.generation).toBe(2);
   expect((await f.sql("SELECT name FROM sqlite_master WHERE name = 'CandidateMigration'")).rows).toHaveLength(1);
@@ -126,11 +146,26 @@ process.kill(process.pid, "SIGKILL");
   return file;
 }
 
+test("a restore works after a server has put the database back in WAL mode", async () => {
+  const f = await fixture("migrate");
+  const file = f.context.databasePath!, snapshot = path.join(f.root, "snapshot.sqlite"), evidence = path.join(f.root, "evidence.sqlite");
+  const helper = (...args: string[]) => Bun.spawnSync([process.execPath, "--no-env-file", path.join(import.meta.dir, "sqlite-snapshot.ts"), ...args, "5000"], { stderr: "pipe" }).stderr.toString();
+  await commitInWal(f);
+  expect(helper("snapshot", file, snapshot)).toBe("");
+  const db = new Database(file);
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE CandidateWrites (value TEXT)");
+  db.close();
+  expect(helper("restore", file, snapshot, evidence)).toBe("");
+  expect(tablesIn(file)).toContain("WalEvidence");
+  expect(tablesIn(file)).not.toContain("CandidateWrites");
+  expect(tablesIn(evidence)).toContain("CandidateWrites");
+}, 60_000);
+
 test("a pre-start failure restores a snapshot that includes committed WAL data and keeps the replaced database", async () => {
-  const f = await fixture("build");
+  const f = await fixture("migrate");
   const file = await commitInWal(f);
   expect(await deployLocked(f.context, true)).toBe("failed");
-  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["stop", "migrate:target", "stop", "stop", "migrate:previous", "restart:previous"]);
+  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", "pause", "stop", "migrate:target", "stop", "stop", "migrate:previous", "restart:previous"]);
   expect(f.events.filter(event => event.startsWith("sqlite:"))).toEqual(["sqlite:snapshot", "sqlite:restore"]);
   expect(tablesIn(file)).toContain("WalEvidence");
   expect(tablesIn(file)).not.toContain("CandidateMigration");
@@ -160,7 +195,7 @@ console.log("ready"); await Bun.sleep(120_000); db.close();
 }
 
 test("a connection that is still open refuses the snapshot before any migration", async () => {
-  const f = await fixture("build");
+  const f = await fixture("migrate");
   const file = await commitInWal(f);
   await holdOpen(f);
   expect(await deployLocked(f.context, true)).toBe("failed");
@@ -174,10 +209,10 @@ test("a connection that is still open refuses the snapshot before any migration"
 // After the snapshot the database is in rollback-journal mode, where an
 // active writer (not an idle reader) is what SQLite locks can prove.
 test("a restore with an active writer is refused and reports the stopped service", async () => {
-  const f = await fixture("build", { beforeBuildFailure: async () => { await holdOpen(f, "writing"); } });
+  const f = await fixture("migrate", { beforeMigrationFailure: async () => { await holdOpen(f, "writing"); } });
   await commitInWal(f); // The server's WAL mode, where an idle connection is provable.
   expect(await deployLocked(f.context, true)).toBe("failed");
-  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["stop", "migrate:target", "stop"]);
+  expect(f.events.filter(event => !event.startsWith("sqlite:")), `deploy log:\n${f.logs.join("\n")}`).toEqual(["pause", "pause", "stop", "migrate:target", "stop"]);
   expect(f.logs.some(line => line.includes("ROLLBACK REFUSED — the service is STOPPED") && line.includes("not proven stopped"))).toBe(true);
   expect(tablesIn(f.context.databasePath!)).toContain("CandidateMigration");
   expect(readdirSync(f.layout.backups).filter(name => name.endsWith("-pre-restore.sqlite") || name.includes(".restore-"))).toEqual([]);

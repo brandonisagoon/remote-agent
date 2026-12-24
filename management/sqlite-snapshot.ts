@@ -2,7 +2,7 @@
  * Electron/Node graph loads: management runs it as an explicit Bun child
  * (`bun management/sqlite-snapshot.ts snapshot|restore ...`). */
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, openSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, openSync, readSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
 /** Another connection (a live or half-stopped server, a manual shell) has
@@ -68,6 +68,15 @@ function assertIntact(file: string, label: string) {
   } finally { db.close(); }
 }
 
+/** Leaving WAL mode is a write of its own, and an exclusive connection keeps the journal of a
+ * finished write with its header zeroed. SQLite ignores one of those; any other may be needed. */
+function removeFinishedJournal(file: string) {
+  if (!existsSync(file)) return;
+  const header = Buffer.alloc(8), descriptor = openSync(file, "r");
+  try { readSync(descriptor, header, 0, 8, 0); } finally { closeSync(descriptor); }
+  if (header.every((byte) => byte === 0)) rmSync(file);
+}
+
 function fsyncPath(target: string) {
   const descriptor = openSync(target, "r");
   try { fsyncSync(descriptor); } finally { closeSync(descriptor); }
@@ -97,6 +106,7 @@ export async function restoreStoppedDatabase(file: string, snapshot: string, evi
   for (const target of [evidence, ...Object.values(sidecars(evidence))]) if (existsSync(target)) throw new Error(`Restore evidence path ${target} already exists; refusing to overwrite it`);
   const staged = `${file}.restore-${crypto.randomUUID()}.tmp`, live = sidecars(file);
   const swap = () => {
+    removeFinishedJournal(live.journal);
     if (existsSync(live.wal) || existsSync(live.journal)) throw new Error(`Database ${file} still has a WAL or rollback journal after checkpoint; it was preserved and not restored`);
     renameSync(file, evidence);
     if (existsSync(live.shm)) renameSync(live.shm, sidecars(evidence).shm);

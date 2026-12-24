@@ -46,10 +46,15 @@ It only reads the thread: no message is sent, and its worktrees are left as they
 
 `<state-dir>/<ACP session ID>.json` has `threadId`, `senderThreadId`, `sentItemIds` (the watch item IDs of our
 messages) and `delivered`, which is how much of each item the client has. Delta can't resume a watch from a
-position, it replays the thread each time, so `delivered` is what stops repeats.
+position, it replays the thread each time, so `delivered` is what stops repeats. `sentBefore` is how many
+of our messages there were before the last one, or null while it hasn't been sent.
 
 - `session/resume` sends only what the client hasn't had, or nothing for an adopted thread. A new `cwd` moves the session.
 - `session/load` replays the whole conversation, as ACP requires.
+- A prompt of just `/reattach` sends nothing to Delta. It returns the whole answer to our last message,
+  waiting if Delta is still working on it. It fails if `sentBefore` shows that message never got there.
+- Under Remote Agent (`REMOTE_AGENT_SESSION_ID` is set), resuming a session that was cut off mid-turn sends
+  nothing, because Remote Agent asks for the answer with `/reattach`.
 
 ## Files
 

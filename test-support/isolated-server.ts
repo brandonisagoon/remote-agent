@@ -47,6 +47,8 @@ export async function isolatedServer(options: { preload?: string } = {}) {
   let child: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
   let collected: Promise<unknown>[] = [];
   let log = "";
+  /** A killed child has a signal code instead of an exit code. */
+  const running = () => child !== undefined && child.exitCode === null && child.signalCode === null;
   let boots = 0;
   let startupOffset = 0;
   const fixture = {
@@ -62,7 +64,7 @@ export async function isolatedServer(options: { preload?: string } = {}) {
       return fetch(`http://isolated${route}`, { ...init, unix: controlSocket, redirect: "error", signal: init.signal ?? AbortSignal.timeout(5_000) });
     },
     async start() {
-      if (child && child.exitCode === null) throw new Error("Isolated server is already running");
+      if (running()) throw new Error("Isolated server is already running");
       startupOffset = log.length;
       boots++;
       // Explicit environment: do not spread a source-work session's live
@@ -98,7 +100,7 @@ export async function isolatedServer(options: { preload?: string } = {}) {
       }
     },
     async stop() {
-      if (child && child.exitCode === null) {
+      if (child && running()) {
         child.kill("SIGTERM");
         const current = child;
         const limit = setTimeout(() => { if (current.exitCode === null) current.kill("SIGKILL"); }, 15_000);
