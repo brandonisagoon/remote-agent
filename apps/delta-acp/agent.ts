@@ -44,10 +44,10 @@ export function createDeltaAgent(options: SessionOptions): { app: acp.AgentApp; 
 
   const threadMeta = (session: Session) => ({ _meta: { delta: { threadId: session.state.threadId } } });
 
-  const attach = (sessionId: string, client: acp.AgentContext, replay: boolean) =>
+  const attach = ({ sessionId, cwd }: { sessionId: string; cwd: string }, client: acp.AgentContext, replay: boolean) =>
     withReadableErrors(async () => {
       const session = open(sessionId, client);
-      await session.attach({ replay });
+      await session.attach({ replay, cwd: path.normalize(cwd) });
       return threadMeta(session);
     });
 
@@ -69,8 +69,8 @@ export function createDeltaAgent(options: SessionOptions): { app: acp.AgentApp; 
         return { sessionId: options.store.create(path.normalize(params.cwd)).sessionId };
       }),
     )
-    .onRequest("session/load", ({ params, client }) => attach(params.sessionId, client, true))
-    .onRequest("session/resume", ({ params, client }) => attach(params.sessionId, client, false))
+    .onRequest("session/load", ({ params, client }) => attach(params, client, true))
+    .onRequest("session/resume", ({ params, client }) => attach(params, client, false))
     .onRequest("session/prompt", ({ params, client }) =>
       withReadableErrors(async () => {
         const session = open(params.sessionId, client);

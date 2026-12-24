@@ -23,10 +23,14 @@ export interface SessionOptions {
 }
 
 class Deferred<T> {
+  settled = false;
   resolve!: (value: T) => void;
   reject!: (error: unknown) => void;
   readonly promise = new Promise<T>((resolve, reject) => {
-    this.resolve = resolve;
+    this.resolve = (value) => {
+      this.settled = true;
+      resolve(value);
+    };
     this.reject = reject;
   });
   constructor() {
@@ -37,7 +41,7 @@ class Deferred<T> {
 
 interface ActivePrompt {
   done: Deferred<StopReason>;
-  sending: "not yet" | "now" | "done";
+  sending: "not yet" | "waiting" | "now" | "done";
   /** Our message has appeared in the thread. */
   landed: boolean;
   /** A turn has run, or produced something, since it landed. */
@@ -50,10 +54,13 @@ export class Session {
   private mounted = false;
   private turnRunning = false;
   private settleTimer?: Timer;
+  /** What the thread says now isn't for the client, because it belongs to somebody else's turn. */
+  private muted = false;
+  private turnOver = new Deferred<void>();
 
   private watcher?: AbortController;
   private live = new Deferred<void>();
-  /** The current watch is past its snapshot. */
+  /** The current watch is past its snapshot. `live` resolves just after, once we know if a turn is running. */
   private caughtUp = false;
   /** The client asked for the whole conversation, including its own messages. */
   private replaying = false;
@@ -66,15 +73,23 @@ export class Session {
     private readonly notify: (update: SessionUpdate) => Promise<void>,
   ) {}
 
-  /** Sends the client the conversation: all of it with `replay`, otherwise only what it hasn't had. */
-  async attach({ replay }: { replay: boolean }): Promise<void> {
+  /**
+   * Sends the client the conversation: all of it with `replay`, otherwise only what it hasn't had.
+   * An adopted thread's is mostly its owner's, so without `replay` the client gets none of it.
+   */
+  async attach({ replay, cwd }: { replay: boolean; cwd: string }): Promise<void> {
     if (this.prompting) throw RequestError.invalidRequest(undefined, "this session is still answering a prompt");
+    if (cwd !== this.state.cwd) {
+      this.update({ cwd });
+      this.mounted = false;
+    }
     if (!this.state.threadId) return;
     if (replay) {
       this.close();
       this.state.delivered = {};
       this.replaying = true;
     }
+    if (!this.watcher) this.muted = !replay && this.state.adopted === true;
     await this.watch();
   }
 
@@ -83,11 +98,20 @@ export class Session {
     const prompt: ActivePrompt = { done: new Deferred(), sending: "not yet", landed: false, answered: false, cancelled: false };
     this.prompting = prompt;
     let startTimer: Timer | undefined;
+    // Nothing said before our message is sent can be an answer to it.
+    this.muted = true;
     try {
       await this.prepareThread(text);
       await this.watch();
+      if (this.turnRunning) {
+        // Delta would answer us within that turn: its other output would look like our answer, and
+        // cancelling us would stop it.
+        prompt.sending = "waiting";
+        await Promise.race([this.turnOver.promise, prompt.done.promise]);
+      }
       if (prompt.cancelled) return "cancelled";
 
+      this.muted = false;
       prompt.sending = "now";
       this.update({ turnRunning: true });
       const { wake } = await this.send(text).catch((error) => {
@@ -105,13 +129,17 @@ export class Session {
     } finally {
       clearTimeout(startTimer);
       this.prompting = undefined;
+      this.muted = false;
     }
   }
 
   async cancel(): Promise<void> {
     const prompt = this.prompting;
     if (prompt) {
+      // A second stop could reach the next turn, which may not be ours.
+      if (prompt.cancelled) return;
       prompt.cancelled = true;
+      if (prompt.sending === "waiting") prompt.done.resolve("cancelled");
       // prompt() stops the turn itself once the message is sent.
       if (prompt.sending !== "done") return;
     } else if (!this.state.turnRunning) {
@@ -241,7 +269,7 @@ export class Session {
           this.prompting?.done.reject(error);
           return;
         }
-        if (this.caughtUp) this.live = new Deferred();
+        if (this.live.settled) this.live = new Deferred();
         await Bun.sleep(250 * 2 ** failures);
         if (signal.aborted) return;
       }
@@ -259,10 +287,12 @@ export class Session {
       case "live":
         this.caughtUp = true;
         this.replaying = false;
-        this.live.resolve();
         return;
       case "turn":
-        return this.onTurn(event.state === "running");
+        this.onTurn(event.state === "running");
+        // Delta always follows "live" with this.
+        if (this.caughtUp) this.live.resolve();
+        return;
     }
   }
 
@@ -272,7 +302,7 @@ export class Session {
       if (this.state.delivered[item.id] !== undefined) return;
       const ours = message.senderThreadId !== undefined && message.senderThreadId === this.state.senderThreadId;
       if (ours) this.onOwnMessage(item.id);
-      if (!ours || this.replaying) await this.notify(textUpdate("user_message_chunk", message.text));
+      if (!ours || this.replaying) await this.tell(textUpdate("user_message_chunk", message.text));
       this.state.delivered[item.id] = message.text.length;
       this.options.store.save(this.state);
     } else if (item.kind === "tool_call") {
@@ -313,8 +343,12 @@ export class Session {
     } as SessionUpdate);
   }
 
+  private async tell(update: SessionUpdate): Promise<void> {
+    if (!this.muted) await this.notify(update);
+  }
+
   private async deliver(itemId: string, position: number | string, update: SessionUpdate): Promise<void> {
-    await this.notify(update);
+    await this.tell(update);
     this.state.delivered[itemId] = position;
     this.options.store.save(this.state);
     if (this.prompting?.landed) this.prompting.answered = true;
@@ -322,9 +356,10 @@ export class Session {
 
   private onTurn(running: boolean): void {
     clearTimeout(this.settleTimer);
-    this.turnRunning = running;
     const prompt = this.prompting;
     if (running) {
+      if (!this.turnRunning) this.turnOver = new Deferred();
+      this.turnRunning = true;
       if (!prompt?.landed) return;
       prompt.answered = true;
       // A cancel that arrived before the turn started had nothing to stop.
@@ -336,6 +371,9 @@ export class Session {
 
   private onSettled(): void {
     const prompt = this.prompting;
+    this.turnRunning = false;
+    this.turnOver.resolve();
+    if (!prompt) this.muted = false;
     // Idle, but not because it finished with our message: it hasn't started on it yet.
     if (prompt && !prompt.answered) return;
     this.update({ turnRunning: false });

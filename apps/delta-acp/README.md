@@ -29,13 +29,26 @@ In the session's thread our messages appear as agent messages from the sender. T
 from messages typed in the Delta app: in `delta thread watch`, ours are `cross_agent_message` items whose text
 has `sender_id="<senderThreadId>"`.
 
+If the thread is in the middle of a turn, a prompt waits for it to end. Delta would accept the message and answer it
+within that turn, but then the turn's other output would look like the answer, and cancelling would stop it.
+
+## Adopting a thread
+
+```sh
+bun apps/delta-acp/main.ts --adopt THREAD_ID --cwd DIR [--delta-cli PATH] [--state-dir DIR]
+```
+
+Makes a session for a thread that already exists and prints `{"sessionId", "threadId"}`, or `{"error": {"code", "message"}}`.
+It only reads the thread: no message is sent, and its worktrees are left as they are. Use `session/resume` with the
+`sessionId` to talk to it. Someone else is using the thread too, so resuming doesn't send what's already there.
+
 ## State
 
 `<state-dir>/<ACP session ID>.json` has `threadId`, `senderThreadId`, `sentItemIds` (the watch item IDs of our
 messages) and `delivered`, which is how much of each item the client has. Delta can't resume a watch from a
 position, it replays the thread each time, so `delivered` is what stops repeats.
 
-- `session/resume` sends only what the client hasn't had.
+- `session/resume` sends only what the client hasn't had, or nothing for an adopted thread. A new `cwd` moves the session.
 - `session/load` replays the whole conversation, as ACP requires.
 
 ## Files

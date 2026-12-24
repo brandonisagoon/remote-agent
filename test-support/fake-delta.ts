@@ -88,6 +88,7 @@ switch (command) {
     break;
   }
   case "thread watch": {
+    if (args[2] !== "main-thread") fail("invalid_reference", "expected a supported Delta link, share ID, or exact thread ID in this account");
     // As Delta does: the thread's current items, `live`, its state, then changes as they happen.
     const items = new Map<string, any>();
     let state = "idle";

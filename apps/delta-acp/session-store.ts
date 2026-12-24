@@ -6,6 +6,8 @@ export interface SessionState {
   cwd: string;
   threadId?: string;
   worktreesAttached?: boolean;
+  /** The thread was already in use before this session, and its owner carries on using it. */
+  adopted?: boolean;
   /** The thread our messages are sent from. Any other message in `threadId` isn't ours. */
   senderThreadId?: string;
   /** `thread watch` item IDs of the messages we sent. */

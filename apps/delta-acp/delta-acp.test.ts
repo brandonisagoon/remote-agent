@@ -56,8 +56,14 @@ function start(deltaCli = FAKE_DELTA) {
     updates,
     initialize: () => request("initialize", { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} }),
     newSession: async (cwd = project) => (await request("session/new", { cwd, mcpServers: [] })).sessionId,
+    adopt: async (thread: string) => {
+      const child = Bun.spawn(["bun", MAIN, "--delta-cli", deltaCli, "--state-dir", stateDir, "--adopt", thread, "--cwd", project], {
+        stdout: "pipe", env: { ...process.env, FAKE_DELTA_DIR: fake },
+      });
+      return JSON.parse(await new Response(child.stdout).text()) as { sessionId: string; threadId: string; error?: { code: string; message: string } };
+    },
     load: (sessionId: string) => request("session/load", { sessionId, cwd: project, mcpServers: [] }),
-    resume: (sessionId: string) => request("session/resume", { sessionId, cwd: project }),
+    resume: (sessionId: string, cwd = project) => request("session/resume", { sessionId, cwd }),
     prompt: (sessionId: string, text: string) => request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }),
     cancel: (sessionId: string) => notify("session/cancel", { sessionId }),
     text: (kind = "agent_message_chunk") =>
@@ -262,17 +268,103 @@ test("a message from the Delta app during a turn is shown and isn't recorded as 
   expect(state().sentItemIds).toEqual(["sent-1"]);
 });
 
-test("a prompt sent while the Delta app's turn is running ends with that turn", async () => {
+test("a prompt waits for the Delta app's turn to end, and only its own answer is sent", async () => {
   const client = start();
   const sessionId = await client.newSession();
   await answer(client, sessionId, 1, "hi");
   emit(item("app", "user_message", { text: "from the app" }), running);
   await until(() => client.text("user_message_chunk") === "from the app", "the app's message");
   const reply = client.prompt(sessionId, "me too");
+  await Bun.sleep(500); // The prompt has to arrive first.
+  emit(says("b", " theirs"));
+  await Bun.sleep(400);
+  expect(calls("thread send")).toHaveLength(1);
+  emit(idle);
   await sent(2);
-  emit(says("b", " both"), idle);
+  emit(running, says("c", " ours"), idle);
   expect((await reply).stopReason).toBe("end_turn");
-  expect(client.text()).toBe("hi both");
+  expect(client.text()).toBe("hi ours");
+});
+
+test("cancelling a waiting prompt sends nothing and leaves the Delta app's turn alone", async () => {
+  const client = start();
+  const sessionId = await client.newSession();
+  await answer(client, sessionId, 1, "hi");
+  emit(item("app", "user_message", { text: "from the app" }), running);
+  await until(() => client.text("user_message_chunk") === "from the app", "the app's message");
+  const reply = client.prompt(sessionId, "me too");
+  await Bun.sleep(300);
+  await client.cancel(sessionId);
+  expect((await reply).stopReason).toBe("cancelled");
+  expect(calls("thread send")).toHaveLength(1);
+  expect(calls("thread stop")).toEqual([]);
+});
+
+describe("adopting a thread that already exists", () => {
+  const old = [item("old-user", "user_message", { text: "old question" }), running, says("old", "old answer")];
+
+  test("only reads it, then answers in it without repeating what was there", async () => {
+    emit(...old, idle);
+    const client = start();
+    const { sessionId, threadId } = await client.adopt("main-thread");
+    expect(threadId).toBe("main-thread");
+    expect(calls("thread").map(({ args }) => args[1])).toEqual(["watch"]);
+
+    // The owner carries on before our first message.
+    emit(running, says("later", "later answer"), idle);
+    await client.resume(sessionId);
+    await answer(client, sessionId, 1, "new answer");
+    expect(client.text()).toBe("new answer");
+    expect(client.text("user_message_chunk")).toBe("");
+    expect(state().delivered).toMatchObject({ "old-user": 12, old: 10, later: 12 });
+    expect(calls("thread create").every(({ args }) => args.includes("--source"))).toBe(true);
+    expect(calls("worktree")).toEqual([]);
+
+    // Nor does a restart repeat what was said while we were stopped.
+    await client.kill();
+    emit(running, says("away", "said while away"), idle);
+    const second = start();
+    await second.resume(sessionId);
+    await answer(second, sessionId, 2, "second answer");
+    expect(second.text()).toBe("second answer");
+  });
+
+  test("waits when its owner is in the middle of a turn", async () => {
+    emit(...old);
+    const client = start();
+    const { sessionId } = await client.adopt("main-thread");
+    await client.resume(sessionId);
+    const reply = client.prompt(sessionId, "from Linear");
+    emit(append("old", " continued"));
+    await Bun.sleep(400);
+    expect(calls("thread send")).toEqual([]);
+    emit(idle);
+    await sent();
+    emit(running, says("new", "new answer"), idle);
+    await reply;
+    expect(client.text()).toBe("new answer");
+  });
+
+  test("session/load still gives the whole conversation", async () => {
+    emit(...old, idle);
+    const client = start();
+    await client.load((await client.adopt("main-thread")).sessionId);
+    expect(client.text("user_message_chunk") + client.text()).toBe("old questionold answer");
+  });
+
+  test("resuming in another folder moves the session there", async () => {
+    const client = start();
+    const { sessionId } = await client.adopt("main-thread");
+    await client.resume(sessionId, path.join(root, "env"));
+    expect(state().cwd).toBe(path.join(root, "env"));
+  });
+
+  test("says when the thread isn't there or Delta is signed out", async () => {
+    expect((await start().adopt("no-thread")).error).toMatchObject({ code: "thread_not_found", message: expect.stringContaining("Couldn't open Delta thread no-thread") });
+    writeFileSync(path.join(fake, "signed-out"), "");
+    expect((await start().adopt("main-thread")).error).toMatchObject({ code: "authentication_required" });
+    expect(existsSync(stateDir)).toBe(false);
+  });
 });
 
 describe("Delta unavailable", () => {

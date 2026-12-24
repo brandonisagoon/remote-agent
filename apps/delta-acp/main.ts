@@ -7,8 +7,9 @@ import { parseArgs } from "node:util";
 
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 
+import { adoptThread } from "./adopt.ts";
 import { createDeltaAgent } from "./agent.ts";
-import { DeltaCli } from "./delta-cli.ts";
+import { DeltaCli, DeltaError } from "./delta-cli.ts";
 import { SessionStore } from "./session-store.ts";
 
 const { values } = parseArgs({
@@ -17,17 +18,34 @@ const { values } = parseArgs({
     "state-dir": { type: "string" },
     model: { type: "string" },
     organization: { type: "string" },
+    adopt: { type: "string" },
+    cwd: { type: "string" },
   },
 });
 
 const stateHome = process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state");
+const delta = new DeltaCli(
+  values["delta-cli"] ?? process.env.DELTA_CLI ?? "/Applications/Delta.app/Contents/MacOS/delta",
+);
+const store = new SessionStore(
+  values["state-dir"] ?? process.env.DELTA_ACP_STATE_DIR ?? path.join(stateHome, "delta-acp"),
+);
+
+if (values.adopt) {
+  try {
+    const { sessionId, threadId } = await adoptThread(delta, store, values.adopt, path.resolve(values.cwd ?? "."));
+    console.log(JSON.stringify({ sessionId, threadId }));
+    process.exit(0);
+  } catch (error) {
+    const code = error instanceof DeltaError ? error.code : "failed";
+    console.log(JSON.stringify({ error: { code, message: error instanceof Error ? error.message : String(error) } }));
+    process.exit(1);
+  }
+}
+
 const { app, close } = createDeltaAgent({
-  delta: new DeltaCli(
-    values["delta-cli"] ?? process.env.DELTA_CLI ?? "/Applications/Delta.app/Contents/MacOS/delta",
-  ),
-  store: new SessionStore(
-    values["state-dir"] ?? process.env.DELTA_ACP_STATE_DIR ?? path.join(stateHome, "delta-acp"),
-  ),
+  delta,
+  store,
   model: values.model ?? process.env.DELTA_ACP_MODEL,
   organization: values.organization ?? process.env.DELTA_ACP_ORGANIZATION,
 });

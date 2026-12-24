@@ -29,6 +29,8 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   through the Delta CLI. Usable by any ACP client; it imports nothing from the
   server. See `apps/delta-acp/README.md`. The server runs it as the `delta` provider and
   saves each session's thread as a resource link (`services/delta/threads.ts`).
+  `POST /api/sessions/link` (`services/sessions/link.ts`) makes a Delta thread that's already running an
+  issue's session, without starting an agent. The first comment resumes it; closing leaves the thread as it is.
 - **`management/`** — the platform layer shared by CLI and GUI:
   provisioning, self-updating deploy with rollback, the doctor checklist
   (`checks.ts` — single source for CLI doctor AND the GUI status tables),
