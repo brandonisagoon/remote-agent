@@ -605,3 +605,28 @@ test("a selected checkout failing integrity cannot run the fresh-launch composer
   expect(composed).toBe(false); expect(fallback).toBe(false);
   expect(await f.prisma.remoteTask.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({ phase: "blocked", environmentStatus: "degraded", pinnedToolingRoot: null });
 });
+
+test("a repository worktree command decides where the agent starts, and its failure starts none until the retry succeeds", async () => {
+  const f = await fixture("Implement it.");
+  const envs = path.join(directory!, "envs"), blocker = path.join(directory!, "blocked");
+  writeFileSync(blocker, "");
+  Object.assign(f.repository, { worktreeCommandRoot: envs, worktreeCommand: ["bash", "-c",
+    `mkdir -p "$2"; git show-ref -q "refs/heads/$3" || git branch "$3" "$4"; [ ! -e "$1" ] || { echo "database unavailable"; exit 1; }; git worktree add -q "$2/product" "$3"; git worktree add -q --detach "$2/second"; printf %s "$2/product" > "$WORKTREE_RESULT_FILE"`,
+    "new", blocker, envs] });
+
+  const first = (await f.deliver("delivery-1", reaction({ id: "reaction-1", createdAt: minutesAgo(5) })))!;
+  expect(first.status).toBe("failed");
+  expect(await f.prisma.runtimeSession.count()).toBe(0);
+  const failed = await f.prisma.remoteTask.findFirstOrThrow();
+  expect(failed).toMatchObject({ phase: "blocked", worktreePath: null, worktreeFromCommand: true });
+  expect(failed.recoveryDetail).toContain("database unavailable");
+
+  rmSync(blocker);
+  const retry = (await f.deliver("delivery-2", reaction({ id: "reaction-2", createdAt: minutesAgo(1) })))!;
+  expect(retry.status).toBe("delivered");
+  expect(await f.prisma.remoteTask.count()).toBe(1);
+  const session = await f.prisma.runtimeSession.findFirstOrThrow();
+  expect(session.cwd).toBe(path.join(envs, "product"));
+  expect(await f.prisma.remoteTask.findFirstOrThrow()).toMatchObject({ id: failed.id, worktreePath: session.cwd, primarySessionId: session.id });
+  expect(existsSync(path.join(envs, "second"))).toBe(true);
+});
