@@ -17,8 +17,13 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   launchd (macOS) / a Task Scheduler logon task (Windows).
 - **Agent host** (`apps/host/agent-host.ts`) — runs the agents through acpx and owns
   acpx's saved sessions. `transports/acpx/session-runtime.ts` decides what may run and
-  keeps the records. They share a process for now, but only talk through `AgentHost`
-  (`types/runtime/agent-host.ts`), and everything that crosses it must survive JSON.
+  keeps the records. They only talk through `AgentHost` (`types/runtime/agent-host.ts`), and
+  everything that crosses it must survive JSON. They share a process unless
+  `machine.acpx.agentHost` is on (macOS only, off by default). Then the host is its own service
+  (`apps/host/main.ts`, `<label>.host`) that the server reaches over `hosts/1/host.sock`
+  (`transports/agent-host/client.ts`), and turns go on while the server restarts or crashes.
+  The host keeps each event until the server confirms it, which it does once the event's
+  effects are saved. An event can arrive twice, so whatever it changes must be safe to repeat.
 - **Desktop app** (electron-vite + React + Tailwind v4 + vanilla shadcn) — a
   pure control plane editing the config JSON. TanStack Router (hash history,
   code-based routes in `apps/desktop/renderer/src/router.tsx`) + TanStack
@@ -117,9 +122,13 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   server sends that session one "check, then carry on" message before anything
   queued, never the original again. Two crashes in a row stop it with a comment.
   Owner pause and closure win. A Delta turn isn't cut off: `/reattach` collects its answer.
+  With an agent host, only the host stopping cuts off a turn.
 - **Updates** (`management/deploy.ts`) pause new turns (`management/pause.ts`), wait
   for merges and cleanups only, build while the other turns run, and restart.
   An agent asks for one with `request_update`, which returns straight away.
+  With an agent host there's nothing to wait for. `management/agent-host.ts` installs or removes
+  it to match the config, and otherwise leaves it running on its own copy of the app, so an
+  update doesn't change the host yet.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
   delivery (`start-session` | `message-session`). Matched in the webhook

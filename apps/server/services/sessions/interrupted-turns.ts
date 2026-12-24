@@ -33,10 +33,12 @@ export async function recordInterruptedTurns(prisma: PrismaClient, turns: Array<
   }
 }
 
-/** Once, before anything is delivered: a delivery without an outcome was cut off by the last server's crash. */
-export async function recoverCrashedTurns(prisma: PrismaClient) {
+/** Once, before anything is delivered: a delivery without an outcome was cut off by the last server's crash,
+ * unless its turn is still open in the agent host. */
+export async function recoverCrashedTurns(prisma: PrismaClient, openTurnIds: string[] = []) {
   for (const instruction of await prisma.runtimeInstruction.findMany({ where: { state: { in: UNSETTLED } } })) {
     const turnId = instruction.executionRequestId ?? instruction.id;
+    if (openTurnIds.includes(turnId)) continue;
     // Steering that was cut off has its own notice, and joined a turn that is recorded itself.
     if (await prisma.runtimeMessageControl.findUnique({ where: { id: turnId } })) continue;
     await recordInterruptedTurns(prisma, [{ sessionId: instruction.sessionId, turnId }], "crash");
@@ -166,6 +168,7 @@ async function reportStopped(prisma: PrismaClient, config: ServerConfig, row: In
  * Merge and cleanup instructions are marked. A turn can also merge because someone asked for it in a
  * comment, which nothing marks, so this counts every turn of a task the owner has approved for merging. */
 export async function sessionsToWaitFor(prisma: PrismaClient, runtime: AgentSessionRuntime): Promise<string[]> {
+  if (runtime.turnsOutliveServer) return [];
   const delivering = await prisma.runtimeInstruction.findMany({ where: { state: "dispatching" } });
   const sessions = await prisma.runtimeSession.findMany({ where: { status: { not: "closed" }, OR: [{ status: "active" }, { id: { in: delivering.map(({ sessionId }) => sessionId) } }] } });
   const waitFor: string[] = [];

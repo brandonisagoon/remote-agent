@@ -14,7 +14,7 @@ import type { ProviderId } from "./provider.ts";
  * Runs agents for the server. The server decides what may run and keeps the records; the host starts agents,
  * runs their turns and passes on their questions.
  *
- * They will be separate processes, so everything that crosses this interface must survive JSON.
+ * They can be separate processes, so everything that crosses this interface must survive JSON.
  */
 export interface AgentHost {
   /** Starts the agent, or loads its saved conversation. */
@@ -43,6 +43,8 @@ export interface AgentHost {
   /** Throws unless the process in a saved record is proven to have stopped. */
   assertStopped(request: AssertStoppedRequest): Promise<void>;
   subscribe(listener: (event: AgentHostEvent) => void): () => void;
+  /** Only in a host that outlives the server. It keeps each event, and sends it to the next server, until it's confirmed. */
+  confirmEvents?(request: ConfirmEventsRequest): Promise<void>;
 }
 
 interface HostRequest {
@@ -151,6 +153,16 @@ export interface AssertStoppedRequest extends HostRequest {
   waitMs?: number;
 }
 
+export interface ConfirmEventsRequest extends HostRequest {
+  numbers: number[];
+}
+
+/** A turn that is running, or whose `turnFinished` isn't confirmed. */
+export interface OpenTurn {
+  turnId: string;
+  sessionId: string;
+}
+
 export interface SavedSessionIdentity {
   acpxRecordId: string | null;
   acpxSessionId: string | null;
@@ -181,12 +193,16 @@ export interface OwnedSession {
 
 export type HostTurnResult =
   | { status: "completed" | "cancelled"; stopReason?: string; session: HostSessionStatus }
-  | { status: "failed"; error: string; session?: HostSessionStatus };
+  | { status: "failed"; error: string; session?: HostSessionStatus }
+  /** The host stopped during the turn, and its agents with it. */
+  | { status: "interrupted" };
 
 export type AgentHostEvent = {
   sessionId: string;
   /** When it happened (ms). */
   at: number;
+  /** Only from a host with `confirmEvents`. */
+  number?: number;
 } & (
   | { kind: "turnStarted"; turnId: string }
   | { kind: "update"; turnId: string; update: SessionNotification["update"] }

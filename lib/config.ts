@@ -288,6 +288,8 @@ const AcpxSchema = z
   .object({
     stateDir: z.string().min(1).optional(),
     maxConcurrentTurns: PositiveIntegerSchema.optional(),
+    /** Run agents in their own service, so that restarting the server doesn't stop them. */
+    agentHost: z.boolean().optional(),
   })
   .default({});
 // Presence enables the provider in the UI; command (optional) overrides
@@ -500,6 +502,7 @@ export interface ServerConfig {
   routerTimeoutMs: number;
   acpxStateDir: string;
   maxConcurrentTurns?: number;
+  agentHost?: boolean;
   acpxAgentCommands: Partial<Record<ProviderId, string[]>>;
   webhookMaxAgeMs: number;
   deployScript: string;
@@ -761,6 +764,7 @@ export function readConfig(filePath: string = configFilePath(), options: ReadCon
     routerTimeoutMs: firstConnection?.router.timeoutMs ?? 30_000,
     acpxStateDir: absolute(file.machine.acpx.stateDir ?? path.join(installRoot, "acpx")),
     maxConcurrentTurns: file.machine.acpx.maxConcurrentTurns,
+    agentHost: file.machine.acpx.agentHost,
     acpxAgentCommands: {
       ...Object.fromEntries(PROVIDER_IDS.flatMap((id) => {
         const command = file.providers[id]?.command;

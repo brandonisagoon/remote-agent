@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import path from "node:path";
 
 import { configFilePath, readConfig } from "../lib/config.ts";
+import { syncAgentHost } from "./agent-host.ts";
 import { findExecutable, installLayout, sourceRoot } from "./paths.ts";
 import { run, runOrThrow } from "./run.ts";
 import { serverDefinition, supervisor } from "./supervisor/index.ts";
@@ -76,6 +77,7 @@ export async function provision(log: (line: string) => void): Promise<void> {
   log("  built");
 
   log("==> Service");
+  await syncAgentHost(config, bun);
   await supervisor().install(serverDefinition({
     serviceName: config.serviceName,
     appRoot: layout.app,

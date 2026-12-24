@@ -136,6 +136,8 @@ export interface AgentSessionRuntime {
    * `forMs`, in case whoever asked dies before restarting the server. */
   pauseTurns?(forMs: number): void;
   resumeTurns?(): void;
+  /** Agents run in their own host, so a restart doesn't cut off their turns. */
+  readonly turnsOutliveServer?: boolean;
   /** Whether the provider was given this turn's prompt. */
   turnWasSent?(sessionId: string, requestId: string): Promise<boolean>;
   listSessions(input?: {

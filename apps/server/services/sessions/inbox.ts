@@ -174,6 +174,7 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
     for (const receipt of unsettled) {
       if (running.has(receipt.id)) continue;
       const requestId = receipt.executionRequestId ?? await instructionRequestId(prisma, receipt);
+      if (runtime.observeSessionActivity?.(receipt.sessionId).requestId === requestId) continue; // Running since before this server started.
       const event = await prisma.runtimeLifecycleEvent.findFirst({ where: { runtimeSessionId: receipt.sessionId, requestId, phase: { in: ["completed", "cancelled", "failed"] } }, orderBy: { sequence: "desc" } });
       if (!event && receipt.state === "unknown") continue; // Keep its original uncertainty timestamp and evidence.
       await prisma.$transaction(async (tx) => {
