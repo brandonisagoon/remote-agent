@@ -53,6 +53,16 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   facts to integration presentation. No mention parser remains. Native steering is
   capability-gated: acpx 0.13.2 reports unsupported and keeps the normal queue.
   See `docs/comment-delivery.md`; source verification is separate from live rollout.
+- **Linear catch-up** (`apps/server/integrations/linear/catch-up.ts`) — on
+  start and every 10 minutes, reads issues and comments changed since the
+  webhook's `LinearSyncCursor` and passes missed ones to the webhook handlers
+  (through placement on an ingress host; never on a receiver). The position
+  moves only after a complete run. `WebhookReceipt.changeKey`/`changedAt`
+  identify the change itself, so a webhook and catch-up never both act on it.
+  The first run starts from now. Status changes come from issue history, which
+  supplies the previous state and actor; reactions are not caught up.
+  After rolling back to a version without it, delete the `LinearSyncCursor` rows,
+  or the next update replays everything since.
 - **Source attachments** (`apps/server/services/sessions/source-attachments.ts`) —
   `download_source_attachment` validates membership in the linked issue,
   comments or attachments and uses that connection's server-held credential.

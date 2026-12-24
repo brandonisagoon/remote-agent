@@ -32,11 +32,12 @@ export async function linearGraphql<T>(
   apiKey: LinearCredential,
   query: string,
   variables: Record<string, unknown> = {},
+  signal?: AbortSignal,
 ): Promise<T> {
   const send = (authorization: string) => fetch(LINEAR_GRAPHQL_URL, {
     method: "POST",
     redirect: "error",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
     headers: {
       "Content-Type": "application/json",
       Authorization: authorization,

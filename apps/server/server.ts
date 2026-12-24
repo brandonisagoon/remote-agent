@@ -14,6 +14,7 @@ import { startControlSocket } from "./control-socket.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
 import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
 import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
+import { startLinearCatchUp } from "./integrations/linear/catch-up.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
 
 // Durable tooling selections are read before policy resolution, so restart
@@ -63,6 +64,13 @@ const controlSocket = await startControlSocket({
   app: localApp,
 });
 
+const stopLinearCatchUp = startLinearCatchUp({
+  prisma,
+  config,
+  agentRuntime,
+  healthy: async () => (await localApp.request("/health")).ok,
+});
+
 console.log(`remote-agent listening on http://${config.hostname}:${config.port}`);
 
 // Close the database explicitly on shutdown so WAL checkpoints flush rather
@@ -74,6 +82,7 @@ async function shutdown(signal: string): Promise<void> {
   const cleanupStopped = stopCloseCleanup();
   await stopRepositoryCommands();
   await cleanupStopped;
+  await stopLinearCatchUp();
   await stopComputeCollection();
   await stopProjection();
   await controlSocket.close();
