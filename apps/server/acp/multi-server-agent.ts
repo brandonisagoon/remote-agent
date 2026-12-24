@@ -1,18 +1,23 @@
 import path from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
 
+import type { ReconnectingServer } from "./reconnecting-server.ts";
+
 export interface AcpEndpoint {
   name: string;
   roots: string[];
-  connection: acp.ClientSideConnection;
+  connection: ReconnectingServer;
 }
 
 /** Routes by the server's existing session ID, never by a session's current cwd. */
 export class MultiServerAcpAgent implements acp.Agent {
   private readonly owners = new Map<string, AcpEndpoint>();
+  /** With a single server there is nothing to route, so it answers everything itself. */
+  private readonly only: AcpEndpoint | undefined;
 
   constructor(private readonly endpoints: AcpEndpoint[]) {
     if (!endpoints.length) throw new Error("At least one ACP server is required");
+    this.only = endpoints.length === 1 ? endpoints[0] : undefined;
   }
 
   async initialize(params: acp.InitializeRequest): Promise<acp.InitializeResponse> {
@@ -54,6 +59,7 @@ export class MultiServerAcpAgent implements acp.Agent {
   }
 
   async listSessions(params: acp.ListSessionsRequest): Promise<acp.ListSessionsResponse> {
+    if (this.only) return this.only.connection.listSessions(params);
     if (params.cursor) throw acp.RequestError.invalidParams(undefined, "The combined session list is returned in one page");
     const pages = await Promise.all(this.endpoints.map(async (endpoint) => {
       const sessions: acp.SessionInfo[] = [];
@@ -116,6 +122,7 @@ export class MultiServerAcpAgent implements acp.Agent {
   }
 
   private async owner(sessionId: string): Promise<AcpEndpoint> {
+    if (this.only) return this.only;
     if (!this.owners.has(sessionId)) await this.listSessions({});
     const endpoint = this.owners.get(sessionId);
     if (!endpoint) throw acp.RequestError.invalidParams(undefined, `Unknown Remote Agent session: ${sessionId}`);
@@ -131,6 +138,7 @@ export class MultiServerAcpAgent implements acp.Agent {
   }
 
   private endpointForDirectory(cwd: string): AcpEndpoint {
+    if (this.only) return this.only;
     const matches = this.endpoints.flatMap((endpoint) => endpoint.roots.flatMap((root) => {
       const absolute = path.resolve(root);
       const relative = path.relative(absolute, path.resolve(cwd));

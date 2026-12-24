@@ -16,6 +16,7 @@ import { closeSession } from "../../services/sessions/close.ts";
 import { delegateSession } from "../../services/launches/delegate.ts";
 
 const DelegateSchema = z.object({
+  requestKey: z.string().min(1).max(200).optional(),
   prompt: z.string().min(1).max(100_000),
   provider: ProviderIdSchema.optional(),
   model: z.string().min(1).max(128).optional(),

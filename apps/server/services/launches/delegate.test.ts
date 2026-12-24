@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { createFakeAgentRuntime } from "../../../../test-support/agent-runtime.ts";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
+import { queueInstruction } from "../sessions/inbox.ts";
+import { beginRuntimeSession } from "../sessions/runtime-registry.ts";
 import { delegateSession } from "./delegate.ts";
 
 let database: TestDatabase | null = null;
@@ -64,6 +66,39 @@ describe("delegateSession", () => {
     expect(runtime.sentMessages).toEqual([
       { sessionId: child.id, text: "Research the auth flow.", requestId: `delegate:${child.id}` },
     ]);
+  });
+
+  test("a repeated request returns the same child, also while the first is running or after it was cut off", async () => {
+    database = await createTestDatabase();
+    const { prisma } = database;
+    const parent = await beginRuntimeSession(prisma, { sessionKey: "parent", agent: "codex", cwd: "/tmp/repo", repositoryId: "test-repository", machineId: "macbook-air" });
+    const runtime = createFakeAgentRuntime([{ ...parent, status: "idle" }]);
+    runtime.ensureSession = async (input) => {
+      runtime.ensureInputs.push(input);
+      await Bun.sleep(20);
+      const session = await beginRuntimeSession(prisma, input);
+      runtime.putSession(session);
+      return session;
+    };
+    let fails = true;
+    runtime.enqueue = async (input) => {
+      if (fails) return new Promise(() => {}); // The server is killed here.
+      return (await queueInstruction(prisma, input)).id;
+    };
+    const request = { parentSessionId: parent.id, prompt: "work", requestKey: "key" };
+    void delegateSession(request, { prisma, runtime });
+    while (!await prisma.runtimeSession.count({ where: { id: { not: parent.id } } })) await Bun.sleep(5);
+    await Bun.sleep(20);
+
+    // Another process has nothing in memory.
+    fails = false;
+    const restarted: typeof import("./delegate.ts") = await import(`./delegate.ts?${crypto.randomUUID()}`);
+    const [first, second] = await Promise.all([restarted.delegateSession(request, { prisma, runtime }), restarted.delegateSession(request, { prisma, runtime })]);
+    const third = await restarted.delegateSession(request, { prisma, runtime });
+    expect(new Set([first.id, second.id, third.id]).size).toBe(1);
+    expect(runtime.ensureInputs).toHaveLength(2);
+    expect(await prisma.runtimeInstruction.count()).toBe(1);
+    expect((await delegateSession({ ...request, requestKey: "other" }, { prisma, runtime })).id).not.toBe(first.id);
   });
 
   test("provider and cwd overrides win; a delegate can delegate", async () => {

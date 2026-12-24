@@ -317,7 +317,8 @@ reconnection behavior.
 
 **6. Attach an ACP client.** Configure Zed, bb, or T3 Code to run
 `bun run acp`. The machine page shows the exact command. The bridge is a
-stateless stdio connection to the server's socket.
+stdio connection to the server's socket. It reconnects when the server restarts, so an
+open session carries on by itself.
 
 If a machine retains separate Remote Agent deployments, one ACP entry can expose
 both without merging their databases. Pass each config explicitly:

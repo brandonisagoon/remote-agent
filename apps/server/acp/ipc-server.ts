@@ -6,8 +6,10 @@ import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 
 import type { ServerConfig } from "../../../lib/config.ts";
+import type { PrismaClient } from "../../../generated/prisma/client.ts";
 import type { AgentSessionRuntime } from "../../../types/runtime/index.ts";
 import { RemoteAgentAcpAgent } from "./agent.ts";
+import { TurnFollower } from "./turn-follower.ts";
 
 async function socketIsLive(socketPath: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -23,6 +25,7 @@ async function socketIsLive(socketPath: string): Promise<boolean> {
 export async function startAcpIpcServer(input: {
   config: ServerConfig;
   runtime: AgentSessionRuntime;
+  prisma: PrismaClient;
 }): Promise<{ close(): Promise<void> }> {
   const socketPath = path.resolve(input.config.acpIpcPath);
   if (socketPath === path.parse(socketPath).root) {
@@ -39,6 +42,7 @@ export async function startAcpIpcServer(input: {
   // Raw sockets, so close() can force-disconnect attached bridges — Node's
   // server.close only completes after every connection ends, and a
   // lingering client bridge would otherwise hang shutdown before the WAL flush.
+  const turns = new TurnFollower(input.prisma, input.runtime);
   const sockets = new Set<import("node:net").Socket>();
   const server = createServer((socket) => {
     const stream = acp.ndJsonStream(
@@ -46,7 +50,7 @@ export async function startAcpIpcServer(input: {
       Readable.toWeb(socket) as unknown as ReadableStream<Uint8Array>,
     );
     new acp.AgentSideConnection(
-      (client) => new RemoteAgentAcpAgent(client, input.runtime, input.config),
+      (client) => new RemoteAgentAcpAgent(client, input.runtime, input.config, turns),
       stream,
     );
     sockets.add(socket);

@@ -7,9 +7,12 @@ import type {
   ProviderId,
 } from "../../../../types/runtime/index.ts";
 import { queueInstruction } from "../sessions/inbox.ts";
+import { runtimeScopeKey } from "../sessions/runtime-registry.ts";
 
 export interface DelegateSessionInput {
   parentSessionId: string;
+  /** The same when a request is repeated, which then returns the first one's child. */
+  requestKey?: string;
   prompt: string;
   provider?: ProviderId;
   model?: string;
@@ -17,6 +20,9 @@ export interface DelegateSessionInput {
   cwd?: string;
   notifyParent?: boolean;
 }
+
+/** For a repeat that arrives while the first request is still running. */
+const launching = new Map<string, Promise<AgentRuntimeSession>>();
 
 /** Spawns a child session that inherits its parent's lineage: repository,
     machine, worktree, provider (unless overridden), and the parent's live
@@ -28,10 +34,30 @@ export async function delegateSession(
   input: DelegateSessionInput,
   dependencies: { prisma: PrismaClient; runtime: AgentSessionRuntime },
 ): Promise<AgentRuntimeSession> {
+  const sessionKey = `delegate:${input.parentSessionId}:${input.requestKey ?? randomUUID()}`;
+  const launch = launching.get(sessionKey) ?? launchDelegate({ ...input, sessionKey }, dependencies).finally(() => launching.delete(sessionKey));
+  launching.set(sessionKey, launch);
+  return launch;
+}
+
+async function launchDelegate(
+  input: DelegateSessionInput & { sessionKey: string },
+  dependencies: { prisma: PrismaClient; runtime: AgentSessionRuntime },
+): Promise<AgentRuntimeSession> {
   const parent = await dependencies.runtime.getSession(input.parentSessionId);
   if (!parent) throw new Error(`unknown session: ${input.parentSessionId}`);
   if (parent.status === "closed") {
     throw new Error(`session is closed: ${input.parentSessionId}`);
+  }
+
+  const agent = input.provider ?? parent.agent;
+  const cwd = input.cwd ?? parent.worktreePath ?? parent.cwd;
+  const launched = await dependencies.prisma.runtimeSession.findUnique({ where: {
+    scopeKey: runtimeScopeKey({ sessionKey: input.sessionKey, agent, cwd, repositoryId: parent.repositoryId }),
+  } });
+  // Without its first message, the launch was cut off and continues below.
+  if (launched && await dependencies.prisma.runtimeInstruction.findUnique({ where: { id: `delegate:${launched.id}` } })) {
+    return (await dependencies.runtime.getSession(launched.id))!;
   }
 
   const inherited = await dependencies.prisma.runtimeSessionResourceLink.findMany({
@@ -46,11 +72,10 @@ export async function delegateSession(
     },
   });
 
-  const cwd = input.cwd ?? parent.worktreePath ?? parent.cwd;
   const child = await dependencies.runtime.ensureSession({
-    sessionKey: `delegate:${parent.id}:${randomUUID()}`,
+    sessionKey: input.sessionKey,
     name: `${parent.name ?? parent.id} › ${input.name ?? "delegate"}`,
-    agent: input.provider ?? parent.agent,
+    agent,
     cwd,
     worktreePath: cwd,
     executionTarget: parent.executionTarget ?? parent.machineId,
