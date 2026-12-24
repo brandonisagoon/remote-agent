@@ -105,7 +105,7 @@ for (const change of ["live-provider", "missing-record", "changed-provider-id", 
         else
             await f.store.save(record);
         if (change === "runtime-handle")
-            (f.runtime as any).handles.set("delegate", {});
+            (f.runtime as any).host.handles.set("delegate", {});
         await expect(f.prepare()).rejects.toThrow();
         expect((await f.db.prisma.runtimeSession.findUniqueOrThrow({ where: { id: "delegate" } })).status).toBe("idle");
     }));
@@ -220,7 +220,7 @@ test("a late lifecycle event invalidates a preparation without disposing work", 
 }));
 for (const flag of ["runtimes", "activeTurns", "turnChains", "waitingTurns", "executionDirectories", "recoveringSessions", "releasingSessions", "shuttingDown"] as const)
     test(`reservation refuses unsettled runtime ownership: ${flag}`, () => fixture(async (f) => {
-        const runtime = f.runtime as any;
+        const runtime = flag === "runtimes" || flag === "executionDirectories" ? (f.runtime as any).host : f.runtime as any;
         if (flag === "shuttingDown")
             runtime.shuttingDown = true;
         else if (flag === "recoveringSessions" || flag === "releasingSessions")
