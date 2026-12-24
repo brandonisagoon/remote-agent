@@ -100,8 +100,8 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   server sends that session one "check, then carry on" message before anything
   queued, never the original again. Two crashes in a row stop it with a comment.
   Owner pause and closure win. A Delta turn isn't cut off: `/reattach` collects its answer.
-- **Updates** (`management/deploy.ts`) build while the server runs, then pause new
-  turns (`management/pause.ts`), wait for merges and cleanups only, and restart.
+- **Updates** (`management/deploy.ts`) pause new turns (`management/pause.ts`), wait
+  for merges and cleanups only, build while the other turns run, and restart.
   An agent asks for one with `request_update`, which returns straight away.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
