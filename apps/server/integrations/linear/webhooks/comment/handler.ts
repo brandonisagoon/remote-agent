@@ -15,6 +15,8 @@ import { getSourceIssueParent } from "../../session-store/source-issue/read.ts";
 import { withToolingInstructions } from "../../../../../../lib/skills/compose.ts";
 import { matchWorkflows } from "../../../../workflows/match.ts";
 import { recordSourceMessage, sourceMessageId, type SourceMessageInput } from "../../../../services/sessions/source-messages.ts";
+import { commentChange } from "../change.ts";
+import { readNativeReportOrigin } from "../../../../services/sessions/native-report-origin.ts";
 import { readDeliveryComment } from "../../comment-context.ts";
 
 function messageSource(config: ServerConfig, webhook: LinearCommentWebhook) {
@@ -109,6 +111,7 @@ async function queueOwnerComment(input: {
       repositoryId: config.activeRepositoryId, provider: "linear", deliveryId: input.deliveryId,
       eventType: "comment", trigger: input.parentIdentifier ? "child-owner" : "owner", resourceId: data.issue!.identifier,
       commentId: data.id, status: "accepted", detail: `instruction:${requestId}`,
+      change: commentChange(webhook),
     });
     if (!receipt) return false;
     if (input.nativeReport) await assertNativeReportWebhook(tx, input.nativeReport);
@@ -173,11 +176,16 @@ export async function handleCommentWebhook(input: {
     input = { ...input, webhook };
   }
   const data = webhook.data;
+  // Editing an attested report needs its editor's identity, which Linear reports
+  // only on the webhook. Leave that edit to the webhook's own retries.
+  if (webhook.catchUp?.handledAfter && await readNativeReportOrigin(prisma, config.activeConnectionId, data.id)) {
+    return { kind: "ignored", reason: "native_report_edit_without_actor" };
+  }
   const nativeReport = await observeNativeReportWebhook(prisma, config, webhook);
   if (nativeReport?.informational) {
     await prisma.$transaction(async tx => {
       await assertNativeReportWebhook(tx, nativeReport);
-      await createWebhookReceipt(tx as PrismaClient, { webhookId: config.activeWebhookId, connectionId: config.activeConnectionId, repositoryId: config.activeRepositoryId, provider: "linear", deliveryId, eventType: "comment", trigger: "native-report", resourceId: nativeReport.origin.issueIdentifier, commentId: data.id, status: "ignored", detail: "native_report_publication" });
+      await createWebhookReceipt(tx as PrismaClient, { webhookId: config.activeWebhookId, connectionId: config.activeConnectionId, repositoryId: config.activeRepositoryId, provider: "linear", deliveryId, eventType: "comment", trigger: "native-report", resourceId: nativeReport.origin.issueIdentifier, commentId: data.id, status: "ignored", detail: "native_report_publication", change: commentChange(webhook) });
     });
     return { kind: "ignored", reason: "native_report_publication" };
   }
@@ -270,6 +278,7 @@ export async function handleCommentWebhook(input: {
     commentId: data.id,
     status: accepted ? "accepted" : "ignored",
     detail,
+    change: commentChange(webhook),
   });
   if (!receipt && input.resumeRouting) receipt = await tx.webhookReceipt.findFirst({ where: { provider: "linear", connectionId: config.activeConnectionId, deliveryId } });
   if (!receipt) return null;
