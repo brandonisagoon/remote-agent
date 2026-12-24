@@ -15,13 +15,28 @@ function signalGroup(child: Bun.Subprocess, signal: "SIGTERM" | "SIGKILL") {
   try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
 }
 
-/** For shutdown: a command left running would overlap with its own retry. */
+function groupIsRunning(child: Bun.Subprocess): boolean {
+  try { return process.kill(-child.pid, 0); } catch { return false; }
+}
+
+async function groupStops(child: Bun.Subprocess): Promise<boolean> {
+  const deadline = Date.now() + STOP_MS;
+  while (groupIsRunning(child)) {
+    if (Date.now() > deadline) return false;
+    await Bun.sleep(20);
+  }
+  return true;
+}
+
+/** For shutdown: a command left running, or anything it started, would overlap with its own retry. */
 export async function stopRepositoryCommands(): Promise<void> {
   await Promise.all([...running].map(async (child) => {
     signalGroup(child, "SIGTERM");
-    const timer = setTimeout(() => signalGroup(child, "SIGKILL"), STOP_MS);
+    if (!await groupStops(child)) {
+      signalGroup(child, "SIGKILL");
+      await groupStops(child);
+    }
     await child.exited;
-    clearTimeout(timer);
   }));
 }
 
