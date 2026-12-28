@@ -149,7 +149,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   before it, for hosts that are finishing turns. After it's turned off, the server continues its open turns.
 - **Issues in the web app** (`apps/server/services/issues/`, `docs/web-app.md`) —
   `/api/issues` runs the repository's own `issues.status`, `open` and `app`
-  commands. An `open` runs in its own process group and outlives the server:
+  commands. The repository sets an issue up and says what an agent is told;
+  `agent.ts` owns the Delta thread, its session and sending that prompt once.
+  Every option takes that one path. An `open` runs in its own process group and outlives the server:
   `IssueOpening` has its process ID and start time, and its output is read from
   files. Never add it to what `stopRepositoryCommands` stops. These are the only
   routes that accept a browser's Clerk sign-in (`middleware/web-app.ts`). Every
