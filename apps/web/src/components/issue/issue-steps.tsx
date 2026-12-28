@@ -1,15 +1,16 @@
-import type { IssueStep } from "@remote-agent/shared-types";
+import type { IssueState, IssueStep } from "@remote-agent/shared-types";
 
-export function IssueSteps({ steps, running }: { steps: IssueStep[]; running: boolean }) {
+/** The last step is still going, or is the one that failed. */
+export function IssueSteps({ steps, state }: { steps: IssueStep[]; state: IssueState }) {
   if (!steps.length) return null;
   return (
     <ol aria-live="polite" className="border-t">
       {steps.map(({ message }, index) => {
-        const isCurrent = running && index === steps.length - 1;
+        const last = index === steps.length - 1 ? state : undefined;
         return (
-          <li key={index} className={`flex gap-2.5 border-b py-2 ${isCurrent ? "font-semibold" : "text-muted"}`}>
+          <li key={index} className={`flex gap-2.5 border-b py-2 ${last ? "font-semibold" : "text-muted"}`}>
             <span aria-hidden className="grid h-6 w-4 flex-none place-items-center">
-              {isCurrent ? <span className="size-2.5 rounded-full bg-current motion-safe:animate-pulse" /> : "✓"}
+              {last === "running" ? <span className="size-2.5 rounded-full bg-current motion-safe:animate-pulse" /> : last === "failed" ? "✕" : "✓"}
             </span>
             <span className="min-w-0 break-words">{message}</span>
           </li>

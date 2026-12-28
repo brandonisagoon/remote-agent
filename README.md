@@ -168,6 +168,8 @@ processes only). Sessions' MCP tools use the socket.
   and lists sessions. The CLI provides `install`, `doctor`, `status`,
   `restart`, `tunnel`, `check-update`, `update` (with rollback), and
   `uninstall`.
+- [Web app](docs/web-app.md): look at an issue, start it and open its links from any
+  device, with the repository's own commands. Off until you set up its sign-in.
 - Self-updating installs supervised by launchd (macOS) or a Task Scheduler
   logon task (Windows).
 
@@ -276,7 +278,8 @@ installer can do for you:
   Set its URL to `/webhooks/<connection-slug>` on your public origin and copy
   that webhook's signing secret into the connection. Restrict the installed
   app's team access too. Avoid enabling a second app-level webhook for the same
-  events. Expose only the webhook path through the tunnel; keep the control
+  events. Expose only the webhook path through the tunnel, and `/api/issues` if you
+  use the [web app](docs/web-app.md); keep the rest of the control
   API, browser and previews private.
 - **Provider CLIs.** Install and authenticate `codex`, `claude` and/or Delta
   yourself; they are your identity and subscription, never installed for
@@ -348,6 +351,8 @@ Two files per repository:
 Set `machine.acpx.agentHost` to `true` to run agents in their own service, so that
 restarting or updating the server doesn't cut off their turns. It's off by default,
 macOS only. Run `remote-agent restart` after changing it.
+
+Set `machine.server.webApp` to let the [web app](docs/web-app.md) sign in. It's off by default.
 
 Configure via the GUI, the JSON (schemas:
 [app](remote-agent.config.schema.json),

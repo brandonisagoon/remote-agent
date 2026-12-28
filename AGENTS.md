@@ -147,6 +147,13 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   host next to the old one while the server still runs, and the update fails if that doesn't answer. When you change the
   messages in `lib/agent-host.ts`, add a version to `lib/agent-host-protocol.json` and keep the server speaking the one
   before it, for hosts that are finishing turns. After it's turned off, the server continues its open turns.
+- **Issues in the web app** (`apps/server/services/issues/`, `docs/web-app.md`) —
+  `/api/issues` runs the repository's own `issues.status`, `open` and `app`
+  commands. An `open` runs in its own process group and outlives the server:
+  `IssueOpening` has its process ID and start time, and its output is read from
+  files. Never add it to what `stopRepositoryCommands` stops. These are the only
+  routes that accept a browser's Clerk sign-in (`middleware/web-app.ts`). Every
+  other route takes the API key only, and a test checks each one.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
   delivery (`start-session` | `message-session`). Matched in the webhook
@@ -177,12 +184,21 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 
 - `apps/server` (Hono entry, routes, middleware, ACP, services,
   integrations, workers, workflows, transports, Prisma), `apps/desktop`,
-  `apps/cli` — the three artifacts, plus the standalone `apps/delta-acp`. The shared kernel at the repo root is
+  `apps/cli` — the three artifacts, plus the standalone `apps/delta-acp` and
+  `apps/web`, a Vite app on Vercel. The shared kernel at the repo root is
   deliberately small: `lib/` (config, skills, machines), `management/`,
   `types/` (+ `generated/`, `test-support/` as tooling).
 - The desktop app, CLI, delta-acp and `apps/host` may import only `lib/`, `management/`, and
   `types/` — enforced by `test/contracts/app-boundaries.test.ts`.
-  Everything under `apps/server` is server-only.
+  Everything under `apps/server` is server-only, except its contracts.
+- `apps/server`, `apps/web` and `packages/*` are Bun workspaces. The API's Zod
+  contracts are `*.contract.ts` files beside their route, exported through
+  `apps/server/contracts.ts`, and import only Zod, each other and
+  `packages/shared-types` (the entities they share). The web app imports nothing
+  else of the server. Packages that only the server needs go in
+  `apps/server/package.json`, because the root's end up in the desktop app.
+  `bunfig.toml` keeps installs hoisted. `apps/web` has its own `tsconfig.json`,
+  so a mistake in it can't stop a server deploy.
 
 ## Vocabulary (enforced across JSON, code, and UI)
 
@@ -277,7 +293,7 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   `remote-agent.config.example.json`), and the regenerated schema
   (`bun run config:schema`) copied next to both.
 - **Verification loop**: `bunx tsc --noEmit && bun test && bun run
-  desktop:build`. CLI tsc is authoritative; editor diagnostics are often
+  desktop:build`. For `apps/web`: `bunx tsc --noEmit -p apps/web && bun run web:build`. CLI tsc is authoritative; editor diagnostics are often
   stale.
 - **Test seams**: `test-support/fake-acpx.ts` (+ `withAcpxCli`) for the
   router, `test-support/fake-skill-composer.ts` via

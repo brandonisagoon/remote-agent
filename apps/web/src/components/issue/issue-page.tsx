@@ -57,7 +57,7 @@ export function IssuePage({ repositoryId, issue }: IssueParams) {
       {data?.state === "new" && (
         <p>Not started. Starting makes everything it needs, which takes about a minute. No agent runs until you send its first message.</p>
       )}
-      {data && <IssueSteps steps={data.steps} running={data.state === "running"} />}
+      {data && <IssueSteps steps={data.steps} state={data.state} />}
       {data?.state === "running" && <p>You can close this page. The links go on the issue too.</p>}
       {data?.error && <Problem>{data.error}</Problem>}
       {problem && <Problem>{problem.message}</Problem>}

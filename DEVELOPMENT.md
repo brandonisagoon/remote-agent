@@ -40,6 +40,15 @@ Renderer changes hot-reload; main-process changes require restarting the dev
 app. Production bundles: `bun run desktop:dist` (signing is env-gated — see
 the release workflow).
 
+## Web app
+
+```sh
+bun run web:dev      # http://localhost:3200
+bun run web:build
+```
+
+It needs a server with a Clerk sign-in. See [docs/web-app.md](docs/web-app.md).
+
 ## Verification
 
 ```sh
