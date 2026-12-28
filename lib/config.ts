@@ -141,7 +141,7 @@ export const RepoConfigSchema = z.object({
     ignoreProcesses: z.array(z.string().min(1)).default([]),
   }).strict().optional(),
   /** Lets the web app open this repository's issues. Each command runs from the
-      checkout root with the issue identifier appended (docs/issue-commands.md). */
+      checkout root with the issue identifier appended (docs/web-app.md). */
   issues: z.object({
     /** Prints the issue's title, status and links. Changes nothing. */
     status: CommandSchema,
