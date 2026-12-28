@@ -1,8 +1,8 @@
 import { useEffect } from "react";
+import { ArrowUpRight, LoaderCircle, Play, RotateCw } from "lucide-react";
 import type { IssueParams } from "@remote-agent/server/contracts";
 
-import { IssueSteps } from "@/components/issue/issue-steps";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { WrongAccount } from "@/components/wrong-account";
 import { useIssue, useOpenApp, useStartIssue } from "@/hooks/api/issues";
 import { useOpenWhenReady } from "@/hooks/use-open-when-ready";
@@ -10,6 +10,7 @@ import { errorMessage, hasStatus } from "@/lib/api/error-message";
 import { isHandheld } from "@/lib/handheld";
 
 const goTo = (url: string) => () => window.location.assign(url);
+const spinner = <LoaderCircle className="motion-safe:animate-spin" />;
 
 /** What can be done with an issue, from the keyboard. Enter starts it, and its first link opens once it's ready. */
 export function IssueCommandBar(params: IssueParams) {
@@ -22,62 +23,56 @@ export function IssueCommandBar(params: IssueParams) {
   const opened = useOpenWhenReady({ state, starting: start.isPending, url: firstLink?.url });
 
   useEffect(() => {
-    document.title = params.issue;
-  }, [params.issue]);
+    document.title = data ? `${params.issue}: ${data.issue.title}` : params.issue;
+  }, [params.issue, data]);
 
   if ([error, start.error, app.error].some((problem) => hasStatus(problem, 403))) return <WrongAccount />;
-  const problem = start.error ?? app.error ?? error;
   const running = start.isPending || state === "running";
   const failed = state === "failed" && !running;
+  const requestError = start.error ?? app.error ?? error;
+  const problem = requestError ? errorMessage(requestError) : failed ? data?.opening?.error : undefined;
+  const step = state === "running" ? data?.opening?.steps.at(-1)?.message : undefined;
   return (
-    <main className="mx-auto max-w-[640px] px-4 pt-[clamp(24px,16vh,180px)] pb-10">
-      <Command label={`Commands for ${params.issue}`}>
-        <header className="px-4 pt-3 pb-1">
-          <p className="text-sm text-muted">{data ? `${data.issue.identifier} · ${data.issue.status}` : params.issue}</p>
-          <h1 className="font-semibold break-words">{data?.issue.title ?? (problem ? "Couldn’t open this issue" : "Looking it up…")}</h1>
-        </header>
-        <CommandInput autoFocus placeholder="What do you want to do?" />
-        {data?.opening && (running || failed) && (
-          <div className="max-h-64 overflow-y-auto border-b px-4">
-            <IssueSteps steps={data.opening.steps} state={data.opening.state} />
-          </div>
-        )}
-        {(problem || (failed && data?.opening?.error)) && (
-          <p role="alert" className="max-h-64 overflow-y-auto border-b px-4 py-3 font-mono text-sm break-words whitespace-pre-wrap text-destructive">
-            {problem ? errorMessage(problem) : data?.opening?.error}
+    <main className="mx-auto max-w-xl px-4 pt-[20vh]">
+      <Command loop label={params.issue} className="h-auto rounded-xl border shadow-2xl">
+        <CommandInput autoFocus placeholder={data ? `${data.issue.identifier}: ${data.issue.title}` : params.issue} />
+        {problem && (
+          <p role="alert" className="max-h-64 overflow-y-auto border-b px-4 py-3 font-mono text-xs break-words whitespace-pre-wrap text-destructive">
+            {problem}
           </p>
         )}
-        {opened && <p role="status" className="px-4 pt-3 text-muted">Opened in {firstLink?.label}. You can close this tab.</p>}
         <CommandList>
           {data && <CommandEmpty>Nothing matches.</CommandEmpty>}
-          {/* Stays selected while it runs, so that pressing Enter again does nothing. */}
-          {data && (running || state === "new" || failed) && (
-            <CommandItem value="start" keywords={["work", "open", "try again"]} onSelect={() => !running && start.startIssue()}>
-              {running ? "Setting it up…" : failed ? "Try again" : "Start work"}
-              <span className="text-sm text-muted">{running && !isHandheld ? "Opens when it’s ready" : !running && !isHandheld ? "Then opens it" : ""}</span>
-            </CommandItem>
-          )}
-          {!running && links.map(({ label, url }) => (
-            <CommandItem key={url} value={`Open in ${label}`} onSelect={goTo(url)}>
-              Open in {label}
-            </CommandItem>
-          ))}
-          {state === "ready" && data?.hasApp && (
-            <CommandItem value="Open the app" onSelect={() => !app.isPending && app.openApp()}>
-              {app.isPending ? "Starting the app…" : "Open the app"}
-              <span className="text-sm text-muted">Signed in</span>
-            </CommandItem>
-          )}
-          {data && (
-            <CommandItem value="Open in Linear" onSelect={goTo(data.issue.url)}>
-              Open in Linear
-            </CommandItem>
-          )}
+          <CommandGroup>
+            {!data && !problem && <CommandItem value="loading">{spinner} Looking it up…</CommandItem>}
+            {/* Stays selected while it runs, so that pressing Enter again does nothing. */}
+            {data && (running || state === "new" || failed) && (
+              <CommandItem value="start" keywords={["work", "try again"]} onSelect={() => !running && start.startIssue()}>
+                {running ? spinner : failed ? <RotateCw /> : <Play />}
+                <span aria-live="polite">{running ? (step ?? "Starting…") : failed ? "Try again" : "Start work"}</span>
+              </CommandItem>
+            )}
+            {!running && links.map(({ label, url }) => (
+              <CommandItem key={url} value={`Open in ${label}`} onSelect={goTo(url)}>
+                <ArrowUpRight />
+                Open in {label}
+                {opened && url === firstLink?.url && <CommandShortcut className="tracking-normal">Opened. You can close this tab</CommandShortcut>}
+              </CommandItem>
+            ))}
+            {state === "ready" && data?.hasApp && (
+              <CommandItem value="Run the app" keywords={["open", "preview"]} onSelect={() => !app.isPending && app.openApp()}>
+                {app.isPending ? spinner : <Play />}
+                {app.isPending ? "Starting the app…" : "Run the app"}
+              </CommandItem>
+            )}
+            {data && (
+              <CommandItem value="Open in Linear" onSelect={goTo(data.issue.url)}>
+                <ArrowUpRight />
+                Open in Linear
+              </CommandItem>
+            )}
+          </CommandGroup>
         </CommandList>
-        <footer className="flex gap-4 border-t px-4 py-2 text-xs text-muted">
-          <span>↑↓ to move</span>
-          <span>↵ to choose</span>
-        </footer>
       </Command>
     </main>
   );
