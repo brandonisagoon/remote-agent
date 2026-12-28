@@ -6,6 +6,7 @@ import path from "node:path";
 import { readConfig, routeWebhookRepository } from "./config.ts";
 import { removeRepository } from "./config-repositories.ts";
 import { parseServiceFile } from "./config.ts";
+import { webApp } from "../test-support/clerk.ts";
 
 let directory: string;
 let previousConfig: string | undefined;
@@ -112,6 +113,23 @@ describe("readConfig", () => {
     writeConfig(selected);
     expect(readConfig().maxConcurrentTurns).toBe(5);
     expect(parseServiceFile(selected).machine.acpx.maxConcurrentTurns).toBe(5);
+  });
+
+  test("the web app is off unless its sign-in is complete", () => {
+    writeConfig(serviceFile());
+    expect(readConfig().webApp).toBeUndefined();
+    const read = (webApp: unknown) => {
+      const value = serviceFile();
+      writeConfig({ ...value, machine: { ...value.machine, server: { ...value.machine.server, webApp } } });
+      return readConfig().webApp;
+    };
+    expect(read(webApp)).toEqual(webApp);
+    const { origin, clerk } = webApp;
+    for (const wrong of [
+      {}, { origin }, { clerk }, { origin, clerk: { userId: clerk.userId } }, { origin, clerk: { jwtKey: clerk.jwtKey } },
+      { origin, clerk: { ...clerk, userId: "" } }, { origin, clerk: { ...clerk, jwtKey: "sk_live_x" } }, { origin, clerk, extra: true },
+      { origin: "*", clerk }, { origin: `${origin}/`, clerk }, { origin: "http://web.example.com", clerk },
+    ]) expect(() => read(wrong)).toThrow("webApp");
   });
 
   test("removing the last allowed repository disables intake even after another repository is added", () => {

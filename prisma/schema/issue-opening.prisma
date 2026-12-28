@@ -1,0 +1,21 @@
+/// The last run of a repository's `issues.open` command for an issue. It goes on while the server restarts.
+model IssueOpening {
+  id               String    @id @default(uuid())
+  repositoryId     String
+  issueIdentifier  String
+  /// Changes with every run, so that two requests can't both start one.
+  runId            String    @unique
+  /// running -> done or failed.
+  state            String    @default("running")
+  /// JSON array of the steps it printed.
+  steps            String    @default("[]")
+  error            String?
+  /// Null until the process has started. The start time tells it from a later one with the same ID.
+  processId        Int?
+  processStartedAt String?
+  startedAt        DateTime
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([repositoryId, issueIdentifier])
+}

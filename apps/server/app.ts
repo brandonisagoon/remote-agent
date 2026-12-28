@@ -10,6 +10,7 @@ import {
   type AppEnv,
 } from "./middleware/context.ts";
 import { errorHandler } from "./middleware/error-handler.ts";
+import { WEB_APP_PATH, webAppCorsMiddleware } from "./middleware/web-app.ts";
 import { mountRoutes } from "./routes/index.ts";
 import type { AgentSessionRuntime, CommandClient } from "../../types/runtime/index.ts";
 
@@ -38,6 +39,8 @@ export function createApp({
     prisma,
   }));
   app.use("*", cacheControlMiddleware());
+  // Before the auth check, which would refuse a preflight: it carries no token.
+  if (config.webApp) app.use(`${WEB_APP_PATH}*`, webAppCorsMiddleware(config.webApp));
   if (!trustLocal) app.use("/api/*", apiAuthMiddleware());
   app.onError(errorHandler);
 

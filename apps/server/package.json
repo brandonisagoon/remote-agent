@@ -1,0 +1,13 @@
+{
+  "name": "@remote-agent/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contracts": "./contracts.ts"
+  },
+  "dependencies": {
+    "@clerk/backend": "^3.41.0",
+    "@remote-agent/shared-types": "workspace:*"
+  }
+}

@@ -358,6 +358,12 @@ function CommandField({ label, value, onChange }: {
 export function BootstrapSection({ root, repo }: { root: string; repo: RepoConfigDraft }) {
   const { host } = useHost();
   const command = repo.config?.bootstrapCommand ?? [];
+  const setIssueCommand = (name: "status" | "open" | "app", next: string[] | undefined) => repo.mutate((config) => {
+    const { app, ...required } = { status: [], open: [], ...config.issues, [name]: next ?? [] };
+    if (app?.length) config.issues = { ...required, app };
+    else if (required.status.length || required.open.length) config.issues = required;
+    else delete config.issues;
+  });
   return (
     <SettingsSection
       value="bootstrap"
@@ -433,6 +439,12 @@ export function BootstrapSection({ root, repo }: { root: string; repo: RepoConfi
         <p className="text-muted-foreground text-xs">
           Removes a worktree the command above created when its issue is
           completed or canceled. Setting it approves that without asking.
+        </p>
+        <CommandField label="Issue Status (optional)" value={repo.config?.issues?.status} onChange={(next) => setIssueCommand("status", next)} />
+        <CommandField label="Open An Issue" value={repo.config?.issues?.open} onChange={(next) => setIssueCommand("open", next)} />
+        <CommandField label="Start An Issue's App (optional)" value={repo.config?.issues?.app} onChange={(next) => setIssueCommand("app", next)} />
+        <p className="text-muted-foreground text-xs">
+          Lets the web app open this repository's issues. Set the first two.
         </p>
       </SettingsCard>
     </SettingsSection>

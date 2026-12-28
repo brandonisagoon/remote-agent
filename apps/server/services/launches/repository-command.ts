@@ -46,20 +46,39 @@ async function tail(file: string): Promise<string> {
   return redactCredentials(Bun.stripANSI(text)).split(/[\r\n]+/).filter((line) => line.trim()).slice(-TAIL_LINES).join("\n");
 }
 
+/** `output` is the last lines the command printed, without credentials. */
+export class RepositoryCommandError extends Error {
+  constructor(message: string, readonly output: string, readonly timedOut: boolean) { super(message); }
+}
+
+interface CommandOptions {
+  cwd: string; env?: Record<string, string>; timeoutMs?: number; progressMs?: number; onOutput?: (output: string) => Promise<unknown>;
+}
+
 /** Run a repository-owned command without a shell and return its last lines.
  * A failure carries those lines. `onOutput` receives them as they change. */
-export async function runRepositoryCommand(command: string[], options: {
-  cwd: string; env?: Record<string, string>; timeoutMs?: number; progressMs?: number; onOutput?: (output: string) => Promise<unknown>;
-}): Promise<string> {
+export async function runRepositoryCommand(command: string[], options: CommandOptions): Promise<string> {
+  return (await run(command, options)).last;
+}
+
+/** The same for a command whose stdout is its answer. Returns all of it, with nothing removed:
+ * it can hold a secret, so it must not be logged. A failure carries the last lines of stderr. */
+export async function readRepositoryCommand(command: string[], options: CommandOptions): Promise<string> {
+  return (await run(command, options, "separate")).stdout;
+}
+
+async function run(command: string[], options: CommandOptions, stdout?: "separate"): Promise<{ last: string; stdout: string }> {
   const directory = mkdtempSync(path.join(tmpdir(), "remote-agent-command-"));
   const log = path.join(directory, "output.log");
   // A file, not a pipe: the command may leave services running that inherited
   // its output. They must neither keep this call open nor die of a closed pipe.
   const output = openSync(log, "a");
+  const answerFile = path.join(directory, "stdout.log");
+  const answer = stdout ? openSync(answerFile, "a") : undefined;
   const timeoutMs = options.timeoutMs ?? REPOSITORY_COMMAND_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined, progress: ReturnType<typeof setInterval> | undefined;
   try {
-    const child = Bun.spawn(command, { cwd: options.cwd, env: { ...Bun.env, ...options.env }, detached: true, stdin: "ignore", stdout: output, stderr: output });
+    const child = Bun.spawn(command, { cwd: options.cwd, env: { ...Bun.env, ...options.env }, detached: true, stdin: "ignore", stdout: answer ?? output, stderr: output });
     running.add(child);
     void child.exited.finally(() => running.delete(child));
     let timedOut = false, reported = "", reporting: Promise<unknown> | undefined;
@@ -77,13 +96,14 @@ export async function runRepositoryCommand(command: string[], options: {
     await reporting;
     const last = await tail(log);
     if (timedOut || code !== 0) {
-      throw new Error(`${timedOut ? `Command timed out after ${Math.round(timeoutMs / 1000)}s` : `Command failed (${code})`}: ${command.join(" ")}${last ? `\n${last}` : ""}`);
+      throw new RepositoryCommandError(`${timedOut ? `Command timed out after ${Math.round(timeoutMs / 1000)}s` : `Command failed (${code})`}: ${command.join(" ")}${last ? `\n${last}` : ""}`, last, timedOut);
     }
-    return last;
+    return { last, stdout: stdout ? await Bun.file(answerFile).text() : "" };
   } finally {
     clearTimeout(timer);
     clearInterval(progress);
     closeSync(output);
+    if (answer !== undefined) closeSync(answer);
     rmSync(directory, { recursive: true, force: true });
   }
 }

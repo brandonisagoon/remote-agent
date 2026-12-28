@@ -10,6 +10,11 @@
   },
   "homepage": "https://github.com/brandonisagoon/remote-agent#readme",
   "type": "module",
+  "workspaces": [
+    "apps/server",
+    "apps/web",
+    "packages/*"
+  ],
   "main": "out/main/index.js",
   "bin": {
     "remote-agent": "apps/cli/main.ts",
@@ -31,7 +36,9 @@
     "config:schema": "bun scripts/generate-config-schema.ts",
     "serve": "bun --watch apps/server/server.ts",
     "build": "prisma generate && bun run config:schema && tsc --noEmit && electron-vite build",
-    "lint": "prisma generate && bun run config:schema && tsc --noEmit",
+    "lint": "prisma generate && bun run config:schema && tsc --noEmit && tsc --noEmit -p apps/web",
+    "web:dev": "bun run --cwd apps/web dev",
+    "web:build": "bun run --cwd apps/web build",
     "start": "bun apps/server/server.ts",
     "test": "bun test",
     "db:migrate": "prisma migrate dev",

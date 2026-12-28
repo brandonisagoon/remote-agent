@@ -4,9 +4,10 @@ import { verifyBearerToken } from "../../security.ts";
 import { queueInstruction, deliverInstructions } from "../../services/sessions/inbox.ts";
 import path from "node:path";
 
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { z } from "zod";
 
+import { keepConnectionOpen } from "../../keep-connection-open.ts";
 import type { AppEnv } from "../../middleware/context.ts";
 import {
   getLinearConnection,
@@ -45,12 +46,6 @@ const LaunchSchema = z.object({
 
 /** Delta creates the thread once the first prompt is under way, after any mounts. */
 const THREAD_WAIT_MS = 30_000;
-
-/** Bun closes a connection that is silent for 10 seconds. It passes its server as Hono's env. */
-function keepConnectionOpen(c: Context<AppEnv>): void {
-  const server = c.env as Partial<Bun.Server<unknown>> | undefined;
-  server?.timeout?.(c.req.raw, (2 * THREAD_WAIT_MS) / 1000);
-}
 
 const route = new Hono<AppEnv>();
 
@@ -118,7 +113,7 @@ route.post("/", async (c) => {
         return c.json({ sessionId: task.primarySessionId, taskId: task.id, resumed: true, machine: task.machineId, repositoryId: task.repositoryId }, 200);
       }
     }
-    if (harness === "delta") keepConnectionOpen(c);
+    if (harness === "delta") keepConnectionOpen(c, (2 * THREAD_WAIT_MS) / 1000);
     const launched = await spawnAgentThread({
       ...rest,
       provider: harness,

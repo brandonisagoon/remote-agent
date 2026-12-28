@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+}
+
+/* delta:// and zed:// links don't open on phones and tablets. */
+@custom-variant handheld (@media (hover: none) and (pointer: coarse));
+
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#fff, #111312);
+  --foreground: light-dark(#151716, #eceeed);
+  --muted: light-dark(#5d6361, #a0a6a3);
+  --border: light-dark(#d9dddb, #333836);
+  --destructive: light-dark(#a3261b, #ff9a8c);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+  }
+  :focus-visible {
+    outline: 2px solid var(--foreground);
+    outline-offset: 2px;
+  }
+}
