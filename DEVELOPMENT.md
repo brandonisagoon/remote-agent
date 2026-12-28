@@ -40,12 +40,24 @@ Renderer changes hot-reload; main-process changes require restarting the dev
 app. Production bundles: `bun run desktop:dist` (signing is env-gated — see
 the release workflow).
 
+## Web app
+
+```sh
+bun run web:dev      # http://localhost:3200
+bun run web:build
+```
+
+It needs a server with a Clerk sign-in. See [docs/web-app.md](docs/web-app.md).
+
 ## Verification
 
 ```sh
 bun run lint    # prisma generate + config schema + tsc
 bun test
 ```
+
+After changing a Prisma model or enum that `packages/shared-types` uses, run
+`bun run db:generate` and commit `packages/shared-types/generated`.
 
 After changing the config schema in `lib/config.ts`, regenerate the JSON
 schema with `bun run config:schema`.

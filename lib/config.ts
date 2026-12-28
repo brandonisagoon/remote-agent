@@ -140,6 +140,16 @@ export const RepoConfigSchema = z.object({
         server. They may still have the worktree open when it starts. */
     ignoreProcesses: z.array(z.string().min(1)).default([]),
   }).strict().optional(),
+  /** Lets the web app open this repository's issues. Each command runs from the
+      checkout root with the issue identifier appended (docs/web-app.md). */
+  issues: z.object({
+    /** Prints the issue's title, status and links. Changes nothing. */
+    status: CommandSchema,
+    /** Makes whatever the issue needs, printing its steps. Safe to rerun. */
+    open: CommandSchema,
+    /** Prints a link that opens the issue's app signed in, once. */
+    app: CommandSchema.optional(),
+  }).strict().optional(),
   /** Where the skill-composer inputs live, relative to root. */
   skillsRoot: RepositoryRelativePathSchema.default("agent-skills"),
   /** Branch naming policy keyed by portable identifiers only — committed
@@ -233,6 +243,21 @@ export function readRepoConfig(root: string): RepoConfig {
     );
   }
 }
+/** Lets one person use the web app (apps/web), which can't hold the API key.
+    Every key is required: half a sign-in must stop the server, not open it. */
+const WebAppSchema = z.object({
+  /** Where the web app is served. The only origin whose requests are accepted. */
+  origin: z.string().refine((value) => {
+    const url = URL.parse(value);
+    return url?.origin === value && (url.protocol === "https:" || url.hostname === "localhost");
+  }, "must be an https origin without a path, such as https://web.example.com"),
+  clerk: z.object({
+    /** The Clerk instance's PEM public key, so that checking a sign-in needs no network. */
+    jwtKey: z.string().trim().regex(/^-----BEGIN PUBLIC KEY-----[\s\S]+-----END PUBLIC KEY-----$/, "must be a PEM public key"),
+    /** The only Clerk user let in. */
+    userId: z.string().regex(/^user_[A-Za-z0-9]+$/),
+  }).strict(),
+}).strict();
 const WebhookSchema = z.object({
   /** Path segment of the inbound endpoint: publicUrl + /webhooks/<slug>. */
   slug: ConfigIdSchema,
@@ -322,6 +347,7 @@ export const ServiceFileSchema = z.object({
       databaseUrl: z.string().min(1).optional(),
       acpSocketPath: z.string().min(1).optional(),
       controlSocketPath: z.string().min(1).optional(),
+      webApp: WebAppSchema.optional(),
     }),
     /** How editors reach this machine over SSH (e.g. user@host). */
     sshHost: z.string().min(1).optional(),
@@ -411,6 +437,9 @@ export interface WorkflowConfig {
   plan: { captureToIssue: true; thenState: string | null } | null;
 }
 
+export type IssueCommands = NonNullable<RepoConfig["issues"]>;
+export type WebAppConfig = z.infer<typeof WebAppSchema>;
+
 export interface RepositoryConfig {
   id: string;
   name: string;
@@ -425,6 +454,7 @@ export interface RepositoryConfig {
   worktreeCommand?: string[];
   worktreeCommandRoot?: string;
   cleanupOnClose?: { command: string[]; ignoreProcesses: string[] };
+  issues?: IssueCommands;
   skillsRoot: string;
   /** Worktree directory template per connection id; "*" is the default. */
   worktreeNaming: Record<string, string>;
@@ -485,6 +515,8 @@ export interface ServerConfig {
   databaseUrl: string;
   acpIpcPath: string;
   controlIpcPath: string;
+  /** Absent: only the API key is accepted. */
+  webApp?: WebAppConfig;
   webhookSecret: string;
   apiKey: string;
   linearApiKey: LinearCredential;
@@ -606,6 +638,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
           ? { worktreeCommand: [...settings.worktreeCommand], worktreeCommandRoot: absolute(settings.worktreeCommandRoot, root) }
           : {}),
         ...(settings.cleanupOnClose ? { cleanupOnClose: settings.cleanupOnClose } : {}),
+        ...(settings.issues ? { issues: settings.issues } : {}),
         labels: Object.fromEntries(
           Object.entries(settings.labels).map(([key, group]) => [
             key,
@@ -728,6 +761,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
       file.machine.server.controlSocketPath ?? path.join(installRoot, "control.sock"),
       path.dirname(configFile),
     ),
+    ...(file.machine.server.webApp ? { webApp: file.machine.server.webApp } : {}),
     webhookSecret: firstWebhook?.webhookSecret ?? "unused",
     apiKey: file.machine.server.apiKey,
     linearApiKey: firstConnection?.apiKey ?? "unused",

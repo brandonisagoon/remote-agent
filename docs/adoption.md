@@ -61,6 +61,11 @@ again.
 To remove these worktrees when their issue is completed or canceled, add
 [`cleanupOnClose`](cleanup-on-close.md).
 
+### Opening issues from the web app
+
+Set `issues` to let the web app show an issue, start it and link to it with the
+repository's own commands. See [the web app](web-app.md).
+
 ## Service-owned contract
 
 Remote Agent owns:

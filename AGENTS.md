@@ -147,6 +147,13 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   host next to the old one while the server still runs, and the update fails if that doesn't answer. When you change the
   messages in `lib/agent-host.ts`, add a version to `lib/agent-host-protocol.json` and keep the server speaking the one
   before it, for hosts that are finishing turns. After it's turned off, the server continues its open turns.
+- **Issues in the web app** (`apps/server/services/issues/`, `docs/web-app.md`) —
+  `/api/issues` runs the repository's own `issues.status`, `open` and `app`
+  commands. An `open` runs in its own process group and outlives the server:
+  `IssueOpening` has its process ID and start time, and its output is read from
+  files. Never add it to what `stopRepositoryCommands` stops. These are the only
+  routes that accept a browser's Clerk sign-in (`middleware/web-app.ts`). Every
+  other route takes the API key only, and a test checks each one.
 - **Workflows** (`repositories.<id>.workflows`) — trigger (`on` +
   `when` conditions + optional `connectionId`) → skill (skillset + flags) →
   delivery (`start-session` | `message-session`). Matched in the webhook
@@ -177,12 +184,17 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 
 - `apps/server` (Hono entry, routes, middleware, ACP, services,
   integrations, workers, workflows, transports, Prisma), `apps/desktop`,
-  `apps/cli` — the three artifacts, plus the standalone `apps/delta-acp`. The shared kernel at the repo root is
+  `apps/cli` — the three artifacts, plus the standalone `apps/delta-acp` and
+  `apps/web`, a Vite app on Vercel. The shared kernel at the repo root is
   deliberately small: `lib/` (config, skills, machines), `management/`,
   `types/` (+ `generated/`, `test-support/` as tooling).
 - The desktop app, CLI, delta-acp and `apps/host` may import only `lib/`, `management/`, and
   `types/` — enforced by `test/contracts/app-boundaries.test.ts`.
-  Everything under `apps/server` is server-only.
+  Everything under `apps/server` is server-only, except its contracts.
+- `apps/server`, `apps/web` and `packages/*` are Bun workspaces. Packages that only the server needs go in
+  `apps/server/package.json`, because the root's end up in the desktop app.
+  `bunfig.toml` keeps installs hoisted. `apps/web` has its own `tsconfig.json`,
+  so a mistake in it can't stop a server deploy.
 
 ## Vocabulary (enforced across JSON, code, and UI)
 
@@ -217,6 +229,22 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 
 ## Conventions
 
+- Types follow Cubic's chain, from the database to the client. So far only the
+  issue routes do; new routes must.
+  1. The Prisma model and its enums are the source. `bun run db:generate` turns
+     the models listed in `prisma/scripts/generate.ts` into Zod schemas in
+     `packages/shared-types/generated`. They're committed, and `bun run lint`
+     fails if they're out of date. Never edit them.
+  2. `packages/shared-types/<entity>/index.ts` has one independent type per
+     entity, with ISO strings for dates, built on the generated schemas. Import
+     it from the package root.
+  3. Services return Prisma's types. The route turns them into the shared ones,
+     and answers with flat siblings (`{ issue, opening, links }`), never nested.
+  4. A `*.contract.ts` file beside the route holds its parameter and response
+     schemas, made of shared types. It imports only Zod, shared types and other
+     contracts, and is exported through `apps/server/contracts.ts`. The route
+     parses its input with it, and the client parses the answer with the same
+     schema in a `hooks/api/<entity>` hook. Write no types by hand on the client.
 - Kebab-case file names. Explicit named exports in barrels, no `export *`.
 - Worktree seam: the server owns git (`worktree add`, path flattening). The
   configured remote base (for example `origin/staging`) is fetched before a
@@ -277,7 +305,7 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   `remote-agent.config.example.json`), and the regenerated schema
   (`bun run config:schema`) copied next to both.
 - **Verification loop**: `bunx tsc --noEmit && bun test && bun run
-  desktop:build`. CLI tsc is authoritative; editor diagnostics are often
+  desktop:build`. For `apps/web`: `bunx tsc --noEmit -p apps/web && bun run web:build`. CLI tsc is authoritative; editor diagnostics are often
   stale.
 - **Test seams**: `test-support/fake-acpx.ts` (+ `withAcpxCli`) for the
   router, `test-support/fake-skill-composer.ts` via

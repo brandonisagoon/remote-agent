@@ -18,6 +18,23 @@
     ],
     "ignoreProcesses": []
   },
+  "issues": {
+    "status": [
+      "bun",
+      "scripts/issue.ts",
+      "status"
+    ],
+    "open": [
+      "bun",
+      "scripts/issue.ts",
+      "open"
+    ],
+    "app": [
+      "bun",
+      "scripts/issue.ts",
+      "app"
+    ]
+  },
   "skillsRoot": "agent-skills",
   "branchNaming": {
     "*": "{branch}"

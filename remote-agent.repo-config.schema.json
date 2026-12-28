@@ -68,6 +68,40 @@
       ],
       "additionalProperties": false
     },
+    "issues": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "open": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "app": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "status",
+        "open"
+      ],
+      "additionalProperties": false
+    },
     "skillsRoot": {
       "default": "agent-skills",
       "type": "string",

@@ -1,0 +1,3 @@
+[install]
+# Bun isolates each workspace's packages by default. The server, desktop app and CLI share the root's.
+linker = "hoisted"

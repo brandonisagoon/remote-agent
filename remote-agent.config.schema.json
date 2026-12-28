@@ -73,6 +73,37 @@
             "controlSocketPath": {
               "type": "string",
               "minLength": 1
+            },
+            "webApp": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string"
+                },
+                "clerk": {
+                  "type": "object",
+                  "properties": {
+                    "jwtKey": {
+                      "type": "string",
+                      "pattern": "^-----BEGIN PUBLIC KEY-----[\\s\\S]+-----END PUBLIC KEY-----$"
+                    },
+                    "userId": {
+                      "type": "string",
+                      "pattern": "^user_[A-Za-z0-9]+$"
+                    }
+                  },
+                  "required": [
+                    "jwtKey",
+                    "userId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "origin",
+                "clerk"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [

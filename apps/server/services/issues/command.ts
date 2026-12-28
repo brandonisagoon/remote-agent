@@ -1,0 +1,54 @@
+import { IssueLinkSchema, IssueOpeningStepSchema, IssueResponseSchema, WebUrlSchema, type IssueOpeningStep } from "@remote-agent/shared-types";
+import { z } from "zod";
+
+import { redactCredentials } from "../../../../lib/redact.ts";
+import { readRepositoryCommand, RepositoryCommandError } from "../launches/repository-command.ts";
+
+/** What a repository's `issues.status` prints last. */
+export const IssueStatusOutputSchema = IssueResponseSchema.pick({ title: true, status: true, url: true }).extend({
+  closed: z.boolean(),
+  /** Nothing is left to open. */
+  ready: z.boolean(),
+  links: z.array(IssueLinkSchema),
+});
+/** What a repository's `issues.app` prints last. */
+export const IssueAppOutputSchema = z.object({ url: WebUrlSchema });
+
+/** The repository's command is at fault, and the message says why, without credentials. */
+export class IssueCommandError extends Error {}
+
+function jsonLines(output: string): unknown[] {
+  return output.split("\n").flatMap((line) => {
+    if (!line.trimStart().startsWith("{")) return [];
+    try {
+      return [JSON.parse(line) as unknown];
+    } catch {
+      return []; // Still being written, or not meant for us.
+    }
+  });
+}
+
+export function parseSteps(output: string): IssueOpeningStep[] {
+  return jsonLines(output).flatMap((line) => {
+    const { data } = IssueOpeningStepSchema.safeParse(line);
+    return data ? [{ step: data.step, message: redactCredentials(data.message) }] : [];
+  });
+}
+
+/** Runs one of a repository's `issues` commands and returns the JSON it printed last. */
+export async function askIssueCommand<T>(schema: z.ZodType<T>, command: string[], options: { cwd: string; timeoutMs: number }): Promise<T> {
+  let output: string;
+  try {
+    output = await readRepositoryCommand(command, options);
+  } catch (error) {
+    if (error instanceof RepositoryCommandError && error.output && !error.timedOut) throw new IssueCommandError(error.output);
+    throw new IssueCommandError(redactCredentials(error instanceof Error ? error.message : String(error)));
+  }
+  const parsed = schema.safeParse(jsonLines(output).at(-1));
+  // Only the paths: the output itself can be a sign-in link.
+  if (!parsed.success) {
+    const wrong = parsed.error.issues.map((issue) => `${issue.path.join(".") || "the last line"}: ${issue.message}`).join("; ");
+    throw new IssueCommandError(`${command.join(" ")} printed something else than it should. ${wrong}`);
+  }
+  return parsed.data;
+}
