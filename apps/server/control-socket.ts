@@ -30,8 +30,8 @@ export async function startControlSocket(input: {
     unlinkSync(socketPath);
   }
   // Bun 1.3.14 ignores server.timeout(request, ...) for Unix listeners. Keep
-  // the owner-only transport bounded above the authenticated adoption deadline
-  // (240s) plus its response margin; per-request deadlines remain in handlers.
+  // the owner-only transport bounded above the longest request deadline (60s)
+  // plus its response margin; per-request deadlines remain in handlers.
   const options = { unix: socketPath, idleTimeout: 255, fetch: input.app.fetch };
   // bun-types exposes idleTimeout only on TCP options; the installed Unix
   // implementation accepts it (covered by the real TCP/Unix route regression).
