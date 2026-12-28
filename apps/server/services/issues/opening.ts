@@ -27,8 +27,8 @@ interface Context {
 const ACTION_STEP = "action";
 const ACTION_MESSAGES: Record<IssueAction, string> = {
   set_up: "Finishing",
-  create_thread: "Making its Delta thread",
-  start_agent: "Starting its agent",
+  create_thread: "Creating Delta Thread",
+  start_agent: "Starting Agent",
 };
 /** Runs whose setup ended and whose action is going on. */
 const acting = new Set<string>();

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ArrowUpRight, LoaderCircle, MessageSquarePlus, Play } from "lucide-react";
+import { AppWindow, ArrowUpRight, LoaderCircle, MessageSquarePlus, Play } from "lucide-react";
 import type { IssueParams } from "@remote-agent/server/contracts";
 
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
@@ -42,26 +42,26 @@ export function IssueCommandBar(params: IssueParams) {
   const requestError = start.error ?? preview.error ?? error;
   const problem = requestError ? errorMessage(requestError) : failed ? data?.opening?.error : undefined;
   const step = (state === "running" && data?.opening?.steps.at(-1)?.message) || "Starting…";
-  const setupNote = data && !data.isSetUp && "Sets it up first";
+  const setupNote = data && !data.isSetUp && "Needs Setup";
 
   const work: Row[] = data ? [
-    ...(prompt ? [{ name: promptRow, icon: <MessageSquarePlus />, note: "Once the project is open", onSelect: goTo(prompt) }] : []),
-    ...(data.canStartAgent ? [{ name: BACKGROUND_TASK, icon: <Play />, note: setupNote, keywords: ["agent", "work"], onSelect: () => start.startIssue("start_agent") }] : []),
+    ...(prompt ? [{ name: promptRow, icon: <MessageSquarePlus />, note: "After Project Opens", onSelect: goTo(prompt) }] : []),
     ...apps.map((app) => ({
       name: `Open in ${app.name}`,
       icon: <ArrowUpRight />,
-      note: setupNote || (app.name === opened ? "Opened" : data.agentStarted && app.action === "create_thread" && "Agent started"),
+      note: setupNote || (app.name === opened ? "Opened" : data.agentStarted && app.action === "create_thread" && "Existing Thread"),
       onSelect: () => openIn(app),
     })),
+    ...(data.canStartAgent ? [{ name: BACKGROUND_TASK, icon: <Play />, note: setupNote, keywords: ["agent", "work"], onSelect: () => start.startIssue("start_agent") }] : []),
     ...(data.hasPreview ? [{
-      name: "Open Local Preview", icon: <Play />, keywords: ["app", "run", "dev server"], busy: preview.isPending && "Starting the local preview…", onSelect: preview.openApp,
+      name: "Open Local Preview", icon: <AppWindow />, keywords: ["app", "run", "dev server"], busy: preview.isPending && "Starting Local Preview…", onSelect: preview.openApp,
     }] : []),
   ] : [];
   // Only the chosen row stays, so it's still selected afterwards. There's none if it was started from another page.
   const going = work.find(({ name }) => name === chosen) ?? { name: "running", icon: null, onSelect: () => {} };
   const rows: Row[] = [
     ...(running && data ? [{ ...going, busy: step }] : work),
-    ...(data ? [{ name: "Open in Linear", icon: <ArrowUpRight />, onSelect: goTo(data.issue.url) }] : problem ? [] : [{ name: "loading", icon: null, busy: "Looking it up…", onSelect: () => {} }]),
+    ...(data ? [{ name: "Open in Linear", icon: <ArrowUpRight />, onSelect: goTo(data.issue.url) }] : problem ? [] : [{ name: "loading", icon: null, busy: "Loading…", onSelect: () => {} }]),
   ];
   return (
     <main className="mx-auto max-w-xl px-4 pt-[20vh]">
