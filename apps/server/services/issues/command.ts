@@ -1,4 +1,6 @@
-import { IssueLinkSchema, IssueOpeningStepSchema, IssueResponseSchema, WebUrlSchema, type IssueOpeningStep } from "@remote-agent/shared-types";
+import path from "node:path";
+
+import { IssueOpeningStepSchema, IssueResponseSchema, WebUrlSchema, type IssueOpeningStep } from "@remote-agent/shared-types";
 import { z } from "zod";
 
 import { redactCredentials } from "../../../../lib/redact.ts";
@@ -7,10 +9,15 @@ import { readRepositoryCommand, RepositoryCommandError } from "../launches/repos
 /** What a repository's `issues.status` prints last. */
 export const IssueStatusOutputSchema = IssueResponseSchema.pick({ title: true, status: true, url: true }).extend({
   closed: z.boolean(),
-  /** Nothing is left to open. */
-  ready: z.boolean(),
-  links: z.array(IssueLinkSchema),
+  /** Where the issue is worked on. Null until `issues.open` has made all of it. */
+  workspace: z.object({
+    path: z.string().refine(path.isAbsolute, "must be absolute"),
+    branch: z.string().min(1),
+    /** What an agent is told to start with. */
+    prompt: z.string().min(1).max(8000),
+  }).nullable(),
 });
+export type IssueWorkspace = NonNullable<z.infer<typeof IssueStatusOutputSchema>["workspace"]>;
 /** What a repository's `issues.app` prints last. */
 export const IssueAppOutputSchema = z.object({ url: WebUrlSchema });
 

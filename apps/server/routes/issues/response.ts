@@ -11,6 +11,7 @@ function toIssueOpeningResponse(opening: IssueOpening): IssueOpeningResponse {
     repositoryId: opening.repositoryId,
     issueIdentifier: opening.issueIdentifier,
     state: opening.state,
+    action: opening.action,
     steps: z.array(IssueOpeningStepSchema).parse(opening.steps),
     error: opening.error,
     startedAt: opening.startedAt.toISOString(),
@@ -19,6 +20,6 @@ function toIssueOpeningResponse(opening: IssueOpening): IssueOpeningResponse {
   };
 }
 
-export function toIssueDetailResponse({ issue, opening, links, hasApp }: IssueDetail): IssueDetailResponse {
-  return { issue, opening: opening && toIssueOpeningResponse(opening), links, hasApp };
+export function toIssueDetailResponse({ opening, ...detail }: IssueDetail): IssueDetailResponse {
+  return { ...detail, opening: opening && toIssueOpeningResponse(opening) };
 }

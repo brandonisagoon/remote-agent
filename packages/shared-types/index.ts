@@ -1,12 +1,14 @@
 export {
+  DesktopUrlSchema,
+  IssueActionSchema,
+  IssueAppResponseSchema,
   IssueIdentifierSchema,
-  IssueLinkSchema,
   IssueResponseSchema,
   IssueStateSchema,
-  LinkUrlSchema,
   RepositoryIdSchema,
   WebUrlSchema,
-  type IssueLink,
+  type IssueAction,
+  type IssueAppResponse,
   type IssueResponse,
   type IssueState,
 } from "./issue/index.ts";

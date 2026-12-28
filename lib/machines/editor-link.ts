@@ -27,3 +27,9 @@ export function buildEditorDeepLink(
   }
   return format(remoteHost, worktreePath);
 }
+
+/** Opens an editor's agent panel with `prompt` written but not sent. It goes to the window that was used last,
+ * because no editor has a link for both a project and a prompt. Null if the editor has none for prompts. */
+export function buildEditorPromptLink(scheme: string, prompt: string): string | null {
+  return scheme === "zed" ? `zed://agent?prompt=${encodeURIComponent(prompt)}` : null;
+}

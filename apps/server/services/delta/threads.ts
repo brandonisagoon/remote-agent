@@ -4,6 +4,8 @@ import path from "node:path";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 import { PROVIDERS } from "../../../../lib/providers.ts";
+import { DeltaCli } from "../../../delta-acp/delta-cli.ts";
+import { attachWorktrees, mountEnv } from "../../../delta-acp/worktrees.ts";
 
 const POLL_MS = 200;
 
@@ -35,6 +37,39 @@ async function readSessionFile(config: Pick<ServerConfig, "installRoot">, acpSes
 /** Delta has no connection; the column is required. */
 export const deltaThreadLink = (threadId: string) =>
   ({ provider: "delta", connectionId: "local", resourceType: "thread", externalId: threadId, relationship: "runs" });
+
+/** The same CLI as delta-acp uses. */
+export function deltaCli(config: Pick<ServerConfig, "acpxAgentCommands">): DeltaCli {
+  const command = config.acpxAgentCommands.delta ?? [];
+  const flag = command.indexOf("--delta-cli");
+  const { pathVariable, command: standard } = PROVIDERS.delta.cli;
+  return new DeltaCli((flag >= 0 && command[flag + 1]) || process.env[pathVariable!] || standard);
+}
+
+/** Makes a thread with the files in `cwd`, without starting its agent. `draft` waits in it as an unsent message. */
+export async function createDeltaThread(
+  config: Pick<ServerConfig, "acpxAgentCommands" | "installRoot">,
+  { title, draft, cwd }: { title: string; draft?: string; cwd: string },
+): Promise<string> {
+  const delta = deltaCli(config);
+  await delta.checkReady();
+  await mountEnv(cwd, deltaStateDir(config));
+  const { thread_id: threadId } = await delta.run<{ thread_id: string }>(
+    ["thread", "create", `--title=${title}`, ...(draft ? [`--prompt=${draft}`] : [])], { cwd },
+  );
+  try {
+    await attachWorktrees(delta, cwd, threadId);
+  } catch (error) {
+    await archiveDeltaThread(config, threadId);
+    throw error;
+  }
+  return threadId;
+}
+
+/** For a thread that nobody needs any more. It can be brought back in Delta, so failing only leaves it in the list. */
+export async function archiveDeltaThread(config: Pick<ServerConfig, "acpxAgentCommands">, threadId: string): Promise<void> {
+  await deltaCli(config).run(["thread", "archive", threadId]).catch((error) => console.warn(`Couldn't archive Delta thread ${threadId}:`, error));
+}
 
 /** Has delta-acp make a session for a thread that already exists, without starting its agent. Throws if it isn't there. */
 export async function adoptDeltaThread(input: {

@@ -4,6 +4,13 @@ enum IssueOpeningState {
   failed
 }
 
+/// What to do once the issue is set up.
+enum IssueAction {
+  set_up
+  create_thread
+  start_agent
+}
+
 /// The last run of a repository's `issues.open` command for an issue. It goes on while the server restarts.
 model IssueOpening {
   id               String            @id @default(uuid())
@@ -12,6 +19,7 @@ model IssueOpening {
   /// Changes with every run, so that two requests can't both start one.
   runId            String            @unique
   state            IssueOpeningState @default(running)
+  action           IssueAction       @default(set_up)
   /// What it printed: a list of `{ step, message }`.
   steps            Json
   error            String?

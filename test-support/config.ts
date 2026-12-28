@@ -1,5 +1,6 @@
 import type { ServerConfig } from "../lib/config.ts";
 import { configureMachines } from "../lib/machines/index.ts";
+import { PROVIDER_IDS } from "../types/runtime/index.ts";
 
 export const TEST_HOSTS = [
   {
@@ -87,6 +88,7 @@ export function testConfig(
       workspace: null,
       router: { providerId: "codex", model: null, timeoutMs: 30_000 },
       editors: [{ name: "Zed", scheme: "zed", connection: "local" as const, remoteHost: null }],
+      repositoryIds: Object.keys(overrides.repositories ?? { [repository.id]: repository }),
     },
   };
   const webhooks = overrides.webhooks ?? {
@@ -129,6 +131,7 @@ export function testConfig(
     ...overrides,
     acpxStateDir:
       overrides.acpxStateDir ?? "/nonexistent/remote-agent/acpx",
+    providerIds: overrides.providerIds ?? PROVIDER_IDS,
     acpxAgentCommands: overrides.acpxAgentCommands ?? {},
     acp: overrides.acp ?? { providerId: "codex" },
     connections,

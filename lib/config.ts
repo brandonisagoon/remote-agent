@@ -491,6 +491,8 @@ export interface LinearConnectionConfig {
   workspace: string | null;
   router: { providerId: RouterProviderId; model: string | null; timeoutMs: number };
   editors: ReadonlyArray<EditorConfig>;
+  /** Whose issues it has. */
+  repositoryIds: readonly string[];
 }
 
 export type ConnectionConfig = LinearConnectionConfig;
@@ -532,6 +534,8 @@ export interface ServerConfig {
   acpxStateDir: string;
   maxConcurrentTurns?: number;
   agentHost?: boolean;
+  /** The ones the machine config turns on. */
+  providerIds: readonly ProviderId[];
   acpxAgentCommands: Partial<Record<ProviderId, string[]>>;
   webhookMaxAgeMs: number;
   deployScript: string;
@@ -707,6 +711,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
         connection: file.machine.sshHost ? ("ssh" as const) : ("local" as const),
         remoteHost: file.machine.sshHost ?? null,
       })),
+      repositoryIds: Object.keys(connection.repositories === "*" ? file.repositories : connection.repositories),
     } satisfies LinearConnectionConfig]),
   );
   // Webhooks nest inside connections in the file; the resolved view stays a
@@ -779,6 +784,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
     acpxStateDir: absolute(file.machine.acpx.stateDir ?? path.join(installRoot, "acpx")),
     maxConcurrentTurns: file.machine.acpx.maxConcurrentTurns,
     agentHost: file.machine.acpx.agentHost,
+    providerIds: PROVIDER_IDS.filter((id) => file.providers[id]),
     acpxAgentCommands: {
       ...Object.fromEntries(PROVIDER_IDS.flatMap((id) => {
         const command = file.providers[id]?.command;

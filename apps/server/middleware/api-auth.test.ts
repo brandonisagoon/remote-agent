@@ -73,7 +73,7 @@ test("a browser may only call the issue routes, and only from the web app", asyn
   expect(allowed.status).toBe(204);
   expect(allowed.headers.get("access-control-allow-origin")).toBe(webApp.origin);
   expect(allowed.headers.get("access-control-allow-methods")).toBe("GET,POST");
-  expect(allowed.headers.get("access-control-allow-headers")).toBe("Authorization");
+  expect(allowed.headers.get("access-control-allow-headers")).toBe("Authorization,Content-Type");
   expect(allowed.headers.get("access-control-allow-credentials")).toBeNull();
 
   for (const [path, origin] of [[ISSUE, "https://evil.example.com"], [ISSUE, `${webApp.origin}.evil.com`], [ISSUE, "null"], ["/api/sessions", webApp.origin]] as const) {
