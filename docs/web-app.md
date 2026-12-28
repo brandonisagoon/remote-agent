@@ -1,6 +1,6 @@
 # Web app
 
-`apps/web` opens a repository's issue from any device: `/open?repository=<id>&issue=<ID>` shows the issue, starts it, and links to it once it's ready. The server runs the repository's own commands for all of that, and never starts an agent.
+`apps/web` opens a repository's issue from any device. `/open?repository=<id>&issue=<ID>` is a command bar: Enter starts the issue, and its first link opens by itself once it's ready. After that, the bar lists its links. The server runs the repository's own commands for all of that, and never starts an agent.
 
 One server and one web app serve every repository. The address says which one, so adding a repository only takes its own config.
 
@@ -20,7 +20,7 @@ Set these in the repository's `.remote-agent.config.json`. They're read when the
 
 The server runs each one from the checkout root, without a shell, with the issue's identifier (such as `ART-1`) as the last argument. Stdout is JSON lines, and other lines are ignored. Stderr is for people: its last lines are shown when a command fails, with credentials removed.
 
-- **`status`** changes nothing and has 30 seconds. Its last line is `{"title", "status", "url", "closed", "ready", "links"}`. `ready` means that nothing is left to open. Each link is `{"label", "url", "desktop"}`, where the URL is `http(s):`, `zed:` or `delta:`, and `desktop: true` hides it on phones.
+- **`status`** changes nothing and has 30 seconds. Its last line is `{"title", "status", "url", "closed", "ready", "links"}`. `ready` means that nothing is left to open. Each link is `{"label", "url", "desktop"}`, where the URL is `http(s):`, `zed:` or `delta:`, and `desktop: true` hides it on phones. Put the one to open by itself first.
 - **`open`** makes whatever the issue needs, and must be safe to run again. It prints `{"step", "message"}` as it goes. The last step is `done`, or `error` with the reason as its message. A step named `issue` isn't shown. It's stopped after 30 minutes.
 - **`app`** is optional and has 5 minutes. Its last line is `{"url"}`, a link that opens the issue's app signed in, once.
 

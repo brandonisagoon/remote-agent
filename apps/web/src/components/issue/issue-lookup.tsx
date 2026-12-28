@@ -1,10 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 
-import { mainButtonClass } from "@/components/button";
 import { Page } from "@/components/page";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { OpenSearchSchema, type OpenSearch } from "@/lib/open-search";
-
-const inputClass = "min-h-12 rounded-lg border bg-transparent px-4";
 
 /** For an address that names no issue. */
 export function IssueLookup({ repository, issue }: OpenSearch) {
@@ -18,11 +18,11 @@ export function IssueLookup({ repository, issue }: OpenSearch) {
           void navigate({ to: "/open", search: OpenSearchSchema.parse(Object.fromEntries(new FormData(event.currentTarget))) });
         }}
       >
-        <label htmlFor="repository">Repository</label>
-        <input id="repository" name="repository" defaultValue={repository} className={inputClass} placeholder="my-repository" pattern="[a-z0-9]+([._\-][a-z0-9]+)*" autoCapitalize="none" autoComplete="off" required />
-        <label htmlFor="issue">Issue ID</label>
-        <input id="issue" name="issue" defaultValue={issue} className={inputClass} placeholder="ART-1" pattern="[A-Za-z][A-Za-z0-9]*-[0-9]+" autoCapitalize="characters" autoComplete="off" required />
-        <button className={mainButtonClass}>Look it up</button>
+        <Label htmlFor="repository">Repository</Label>
+        <Input id="repository" name="repository" defaultValue={repository} placeholder="my-repository" pattern="[a-z0-9]+([._\-][a-z0-9]+)*" autoCapitalize="none" autoComplete="off" required />
+        <Label htmlFor="issue">Issue ID</Label>
+        <Input id="issue" name="issue" defaultValue={issue} placeholder="ART-1" pattern="[A-Za-z][A-Za-z0-9]*-[0-9]+" autoCapitalize="characters" autoComplete="off" required />
+        <Button>Look it up</Button>
       </form>
     </Page>
   );

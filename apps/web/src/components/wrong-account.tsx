@@ -1,7 +1,7 @@
 import { useAuth } from "@clerk/react";
 
-import { buttonClass } from "@/components/button";
 import { Page } from "@/components/page";
+import { Button } from "@/components/ui/button";
 
 export function WrongAccount() {
   const { userId, signOut } = useAuth();
@@ -11,11 +11,9 @@ export function WrongAccount() {
         Its user ID is <code className="wrap-anywhere">{userId}</code>. If it should be allowed, set{" "}
         <code className="wrap-anywhere">machine.server.webApp.clerk.userId</code> to that in the server&rsquo;s config.
       </p>
-      <nav className="flex">
-        <button type="button" className={buttonClass} onClick={() => void signOut()}>
-          Sign out
-        </button>
-      </nav>
+      <Button variant="outline" onClick={() => void signOut()}>
+        Sign out
+      </Button>
     </Page>
   );
 }
