@@ -23,6 +23,8 @@ export function useIssue(params: IssueParams, { enabled }: { enabled: boolean })
       if (hasStatus(state.error, 401, 403, 404)) return false;
       return !state.data || state.data.issue.state === "running" ? POLL_MS : false;
     },
+    // So that it opens when it's ready, even if you're in another tab.
+    refetchIntervalInBackground: true,
   });
   return { data, error };
 }

@@ -11,11 +11,3 @@ export function Page({ title, meta, children }: { title: string; meta?: string; 
     </main>
   );
 }
-
-export function Problem({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="border-y py-3 font-mono text-sm break-words whitespace-pre-wrap text-destructive">
-      {children}
-    </p>
-  );
-}

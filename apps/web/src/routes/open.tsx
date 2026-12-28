@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { IssueLookup } from "@/components/issue/issue-lookup";
-import { IssuePage } from "@/components/issue/issue-page";
+import { IssueCommandBar } from "@/components/issue/issue-command-bar";
 import { SignInGate } from "@/components/sign-in-gate";
 import { OpenSearchSchema } from "@/lib/open-search";
 
@@ -15,7 +15,7 @@ function OpenPage() {
   return (
     <SignInGate>
       {repository && issue ? (
-        <IssuePage key={`${repository}/${issue}`} repositoryId={repository} issue={issue} />
+        <IssueCommandBar key={`${repository}/${issue}`} repositoryId={repository} issue={issue} />
       ) : (
         <IssueLookup repository={repository} issue={issue} />
       )}
