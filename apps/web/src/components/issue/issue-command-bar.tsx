@@ -60,9 +60,9 @@ export function IssueCommandBar(params: IssueParams) {
               </CommandItem>
             ))}
             {state === "ready" && data?.hasApp && (
-              <CommandItem value="Run the app" keywords={["open", "preview"]} onSelect={() => !app.isPending && app.openApp()}>
+              <CommandItem value="Start dev server" keywords={["run", "open", "app"]} onSelect={() => !app.isPending && app.openApp()}>
                 {app.isPending ? spinner : <Play />}
-                {app.isPending ? "Starting the app…" : "Run the app"}
+                {app.isPending ? "Starting the dev server…" : "Start dev server"}
               </CommandItem>
             )}
             {data && (
