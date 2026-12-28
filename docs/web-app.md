@@ -38,7 +38,7 @@ An opening goes on while the server restarts or updates, and its state is in the
 
 ## API
 
-- `GET /api/issues/:repositoryId/:issue`: `{ issue, opening, isSetUp, apps, canStartAgent, agentStarted, hasPreview }`. `issue.state` is `closed`, `new`, `running`, `failed` or `ready`. `opening` is the last run with its action, steps and error, or null. Each of `apps` has a `url`, or the `action` to ask for while it's null.
+- `GET /api/issues/:repositoryId/:issue`: `{ issue, opening, worktree, apps, canStartAgent, agentStarted, hasPreview }`. `issue.state` is `closed`, `new`, `running`, `failed` or `ready`. `opening` is the last run with its action, steps and error, or null. `worktree` is the branch it's worked on, or null until it's set up. Each of `apps` has a `url`, or the `action` to ask for while it's null.
 - `POST` to the same path with `{"action"}` answers 202. `set_up` only sets it up, `create_thread` also makes the Delta thread, and `start_agent` also sends the prompt. Repeating it is safe, and it finishes without the page.
 - `POST .../app`: 200 with `{"url"}`, or 202 with `{"pending": true}` when the app needs longer than 50 seconds. Ask again. Each link goes to one request.
 

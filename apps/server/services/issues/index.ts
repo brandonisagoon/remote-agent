@@ -37,7 +37,7 @@ interface Input {
 export interface IssueDetail {
   issue: IssueResponse;
   opening: IssueOpening | null;
-  isSetUp: boolean;
+  worktree: string | null;
   apps: IssueAppResponse[];
   canStartAgent: boolean;
   agentStarted: boolean;
@@ -94,7 +94,7 @@ export async function getIssue(input: Input): Promise<IssueDetail> {
   return {
     issue: { repositoryId: repository.id, identifier: issue, title, status, url, state: issueState(closed, Boolean(workspace), opening) },
     opening,
-    isSetUp: Boolean(workspace),
+    worktree: workspace?.branch ?? null,
     apps: closed ? [] : issueApps(config, repository.id, workspace, agent),
     canStartAgent: !closed && !agent?.started && canUseDelta(config, repository.id),
     agentStarted: Boolean(agent?.started),
@@ -106,10 +106,10 @@ export async function getIssue(input: Input): Promise<IssueDetail> {
 export async function startIssue(input: Input, action: IssueAction): Promise<IssueDetail> {
   const detail = await getIssue(input);
   const { state } = detail.issue;
-  if (state === "closed" || state === "running" || (detail.isSetUp && action === "set_up")) return detail;
+  if (state === "closed" || state === "running" || (detail.worktree && action === "set_up")) return detail;
   const { repository, issue } = input;
   await startOpening(openingContext(input), { repositoryId: repository.id, issue }, {
-    last: detail.opening, action, command: detail.isSetUp ? null : [...repository.issues.open, issue], cwd: repository.root,
+    last: detail.opening, action, command: detail.worktree ? null : [...repository.issues.open, issue], cwd: repository.root,
   });
   return getIssue(input);
 }

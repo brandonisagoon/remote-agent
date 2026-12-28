@@ -64,7 +64,7 @@ test("an issue goes from new to ready", async () => {
   const { call } = setup();
   expect(await call("GET")).toEqual({ status: 200, body: {
     issue: { repositoryId: "proxy", identifier: "ART-1", title: "Title of ART-1", status: "Todo", url: "https://linear.example.com/ART-1", state: "new" },
-    opening: null, isSetUp: false, canStartAgent: true, agentStarted: false, hasPreview: false,
+    opening: null, worktree: null, canStartAgent: true, agentStarted: false, hasPreview: false,
     apps: [{ name: "Delta", action: "create_thread", url: null, promptUrl: null }, { name: "Zed", action: "set_up", url: null, promptUrl: null }],
   } });
 
@@ -77,7 +77,7 @@ test("an issue goes from new to ready", async () => {
   expect(opening!.steps).toEqual([{ step: "env", message: "Making its env, api_key=[redacted]" }]);
 
   put("release");
-  expect(await eventually(call, "ready")).toMatchObject({ opening: { state: "done" }, isSetUp: true, hasPreview: true, apps: [
+  expect(await eventually(call, "ready")).toMatchObject({ opening: { state: "done" }, worktree: "fix", hasPreview: true, apps: [
     { name: "Delta", url: null }, { name: "Zed", url: `zed://file${realpathSync(folder)}`, promptUrl: "zed://agent?prompt=Work%20on%20ART-1" },
   ] });
   // Nothing is left to start, and its output is gone.
@@ -303,7 +303,7 @@ describe("in Delta", () => {
     writeFileSync(path.join(delta(), "signed-out"), "");
     await issue.start("start_agent");
     const failed = await eventually(issue.call, "failed");
-    expect(failed).toMatchObject({ isSetUp: true, canStartAgent: true, opening: { error: expect.stringContaining("Delta is signed out") } });
+    expect(failed).toMatchObject({ worktree: "fix", canStartAgent: true, opening: { error: expect.stringContaining("Delta is signed out") } });
     expect(failed.apps[1].url).toStartWith("zed://");
     rmSync(path.join(delta(), "signed-out"));
     await issue.start("start_agent");

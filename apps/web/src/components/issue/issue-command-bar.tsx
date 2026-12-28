@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AppWindow, ArrowUpRight, LoaderCircle, MessageSquarePlus, Play } from "lucide-react";
+import { AppWindow, ArrowUpRight, Folders, LoaderCircle, MessageSquareMore, MessageSquarePlus, Play } from "lucide-react";
 import type { IssueParams } from "@remote-agent/server/contracts";
 
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
@@ -7,12 +7,24 @@ import { WrongAccount } from "@/components/wrong-account";
 import { useIssue, useOpenApp, useStartIssue } from "@/hooks/api/issues";
 import { useOpenIssueApp } from "@/hooks/use-open-issue-app";
 import { errorMessage, hasStatus } from "@/lib/api/error-message";
+import { cn } from "@/lib/utils";
 import { isHandheld } from "@/lib/handheld";
 
-type Row = { name: string; icon: ReactNode; onSelect: () => void; note?: string | false; keywords?: string[]; busy?: string | false };
+type Row = { name: string; icon: ReactNode; onSelect: () => void; note?: ReactNode; keywords?: string[]; busy?: string | false };
 
 const BACKGROUND_TASK = "Start Background Task";
 const goTo = (url: string) => () => window.location.assign(url);
+
+/** Where the issue is worked on. Lighter while there's no worktree, and with another icon once an agent has a thread there. */
+function Place({ repository, worktree, hasThread }: { repository: string; worktree?: string | null; hasThread?: boolean }) {
+  const Icon = hasThread ? MessageSquareMore : Folders;
+  return (
+    <span className={cn("flex min-w-0 items-center gap-1.5", !worktree && "opacity-60")}>
+      <Icon role="img" aria-label={hasThread ? "Existing Thread" : "Worktree"} className="size-3.5" />
+      <span className="truncate" title={worktree ?? undefined}>{repository} / {worktree ?? "New Worktree"}</span>
+    </span>
+  );
+}
 
 /** What can be done with an issue, from the keyboard. Every way to work on it sets it up first if that's needed. */
 export function IssueCommandBar(params: IssueParams) {
@@ -42,17 +54,17 @@ export function IssueCommandBar(params: IssueParams) {
   const requestError = start.error ?? preview.error ?? error;
   const problem = requestError ? errorMessage(requestError) : failed ? data?.opening?.error : undefined;
   const step = (state === "running" && data?.opening?.steps.at(-1)?.message) || "Starting…";
-  const setupNote = data && !data.isSetUp && "Needs Setup";
+  const place = <Place repository={params.repositoryId} worktree={data?.worktree} />;
 
   const work: Row[] = data ? [
     ...(prompt ? [{ name: promptRow, icon: <MessageSquarePlus />, note: "After Project Opens", onSelect: goTo(prompt) }] : []),
     ...apps.map((app) => ({
       name: `Open in ${app.name}`,
       icon: <ArrowUpRight />,
-      note: setupNote || (app.name === opened ? "Opened" : data.agentStarted && app.action === "create_thread" && "Existing Thread"),
+      note: data.agentStarted && app.action === "create_thread" ? <Place repository={params.repositoryId} worktree={data.worktree} hasThread /> : place,
       onSelect: () => openIn(app),
     })),
-    ...(data.canStartAgent ? [{ name: BACKGROUND_TASK, icon: <Play />, note: setupNote, keywords: ["agent", "work"], onSelect: () => start.startIssue("start_agent") }] : []),
+    ...(data.canStartAgent ? [{ name: BACKGROUND_TASK, icon: <Play />, note: place, keywords: ["agent", "work"], onSelect: () => start.startIssue("start_agent") }] : []),
     ...(data.hasPreview ? [{
       name: "Open Local Preview", icon: <AppWindow />, keywords: ["app", "run", "dev server"], busy: preview.isPending && "Starting Local Preview…", onSelect: preview.openApp,
     }] : []),
@@ -82,8 +94,8 @@ export function IssueCommandBar(params: IssueParams) {
                 onSelect();
               }}>
                 {busy ? <LoaderCircle className="motion-safe:animate-spin" /> : icon}
-                <span aria-live="polite">{busy || name}</span>
-                {!busy && note && <CommandShortcut className="tracking-normal">{note}</CommandShortcut>}
+                <span aria-live="polite" className={busy ? undefined : "shrink-0"}>{busy || name}</span>
+                {!busy && note && <CommandShortcut className="flex min-w-0 items-center gap-1.5 pl-4 tracking-normal">{note}</CommandShortcut>}
               </CommandItem>
             ))}
           </CommandGroup>
