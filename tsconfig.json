@@ -20,5 +20,5 @@
     "target": "ES2022"
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "out", "dist", "apps/web"]
+  "exclude": ["node_modules", "out", "dist", "generated/zod", "apps/web"]
 }

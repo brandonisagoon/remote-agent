@@ -1,4 +1,4 @@
 {
 	"extends": "./tsconfig.json",
-	"exclude": ["node_modules", "apps/web", "test-support", "test", "**/*.test.ts"]
+	"exclude": ["node_modules", "generated/zod", "apps/web", "test-support", "test", "**/*.test.ts"]
 }

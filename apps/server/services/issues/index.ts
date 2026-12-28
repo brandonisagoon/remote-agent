@@ -1,6 +1,8 @@
+import type { IssueLink, IssueResponse, IssueState } from "@remote-agent/shared-types";
+
 import type { IssueOpening, PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { IssueCommands, RepositoryConfig, ServerConfig } from "../../../../lib/config.ts";
-import type { IssueAppResponse, IssueParams, IssueResponse } from "../../contracts.ts";
+import type { IssueAppLinkResponse } from "../../contracts.ts";
 import { askIssueCommand, IssueAppOutputSchema, IssueStatusOutputSchema } from "./command.ts";
 import { findOpening, startOpening } from "./opening.ts";
 
@@ -26,46 +28,46 @@ interface Input {
   issue: string;
 }
 
-async function look({ prisma, config, repository, issue }: Input): Promise<{ response: IssueResponse; opening: IssueOpening | null }> {
-  const params: IssueParams = { repositoryId: repository.id, issue };
-  const status = await askIssueCommand(IssueStatusOutputSchema, [...repository.issues.status, issue], { cwd: repository.root, timeoutMs: STATUS_TIMEOUT_MS });
-  const opening = await findOpening({ prisma, installRoot: config.installRoot }, params);
-  const state = opening?.state === "running" ? "running"
-    : status.closed ? "closed"
-    : status.ready ? "ready"
-    : opening?.state === "failed" ? "failed" : "new";
-  const steps = opening && (state === "running" || state === "failed") ? JSON.parse(opening.steps) as IssueResponse["steps"] : [];
+/** Prisma's types. The route turns them into the shared ones. */
+export interface IssueDetail {
+  issue: IssueResponse;
+  opening: IssueOpening | null;
+  links: IssueLink[];
+  hasApp: boolean;
+}
+
+function issueState({ closed, ready }: { closed: boolean; ready: boolean }, opening: IssueOpening | null): IssueState {
+  if (opening?.state === "running") return "running";
+  if (closed) return "closed";
+  if (ready) return "ready";
+  return opening?.state === "failed" ? "failed" : "new";
+}
+
+export async function getIssue({ prisma, config, repository, issue }: Input): Promise<IssueDetail> {
+  const { title, status, url, links, ...progress } = await askIssueCommand(IssueStatusOutputSchema, [...repository.issues.status, issue], {
+    cwd: repository.root, timeoutMs: STATUS_TIMEOUT_MS,
+  });
+  const opening = await findOpening({ prisma, installRoot: config.installRoot }, { repositoryId: repository.id, issue });
+  const state = issueState(progress, opening);
   return {
+    issue: { repositoryId: repository.id, identifier: issue, title, status, url, state },
     opening,
-    response: {
-      ...params,
-      title: status.title,
-      status: status.status,
-      url: status.url,
-      state,
-      // The page shows the issue and the error itself.
-      steps: steps.filter(({ step }) => step !== "issue" && step !== "error"),
-      ...(state === "failed" && opening?.error ? { error: opening.error } : {}),
-      links: state === "ready" ? status.links : [],
-      hasApp: Boolean(repository.issues.app),
-    },
+    links: state === "ready" ? links : [],
+    hasApp: Boolean(repository.issues.app),
   };
 }
 
-export async function getIssue(input: Input): Promise<IssueResponse> {
-  return (await look(input)).response;
-}
-
 /** Starts opening the issue, unless there's nothing to open or it's already being opened. */
-export async function startIssue(input: Input): Promise<IssueResponse> {
-  const { response, opening } = await look(input);
-  if (response.state !== "new" && response.state !== "failed") return response;
+export async function startIssue(input: Input): Promise<IssueDetail> {
+  const detail = await getIssue(input);
+  if (detail.issue.state !== "new" && detail.issue.state !== "failed") return detail;
   const { prisma, config, repository, issue } = input;
-  const params = { repositoryId: repository.id, issue };
-  const started = await startOpening({ prisma, installRoot: config.installRoot }, params, opening, [...repository.issues.open, issue], repository.root);
-  if (!started) return getIssue(input);
-  const { error: _, ...rest } = response;
-  return { ...rest, state: "running", steps: [] };
+  const opening = await startOpening(
+    { prisma, installRoot: config.installRoot },
+    { repositoryId: repository.id, issue },
+    { last: detail.opening, command: [...repository.issues.open, issue], cwd: repository.root },
+  );
+  return opening ? { ...detail, issue: { ...detail.issue, state: issueState({ closed: false, ready: false }, opening) }, opening } : getIssue(input);
 }
 
 const appLinks = new Map<string, Promise<{ url: string } | { error: Error }>>();
@@ -74,7 +76,7 @@ const appLinks = new Map<string, Promise<{ url: string } | { error: Error }>>();
  * only one of them gets it. The others, and ones that waited too long, are told to ask again. */
 export async function getAppLink({ repository, issue, signal, waitMs = APP_WAIT_MS }: {
   repository: IssueRepository; issue: string; signal?: AbortSignal; waitMs?: number;
-}): Promise<IssueAppResponse> {
+}): Promise<IssueAppLinkResponse> {
   const command = repository.issues.app;
   if (!command) throw new Error(`${repository.id} has no issues.app command`);
   const key = `${repository.id}/${issue}`;

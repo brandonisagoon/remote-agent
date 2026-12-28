@@ -1,7 +1,7 @@
-import type { IssueState, IssueStep } from "@remote-agent/shared-types";
+import type { IssueOpeningResponse } from "@remote-agent/shared-types";
 
 /** The last step is still going, or is the one that failed. */
-export function IssueSteps({ steps, state }: { steps: IssueStep[]; state: IssueState }) {
+export function IssueSteps({ steps, state }: Pick<IssueOpeningResponse, "steps" | "state">) {
   if (!steps.length) return null;
   return (
     <ol aria-live="polite" className="border-t">

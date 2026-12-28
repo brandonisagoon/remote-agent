@@ -5,7 +5,7 @@ CREATE TABLE "IssueOpening" (
     "issueIdentifier" TEXT NOT NULL,
     "runId" TEXT NOT NULL,
     "state" TEXT NOT NULL DEFAULT 'running',
-    "steps" TEXT NOT NULL DEFAULT '[]',
+    "steps" JSONB NOT NULL,
     "error" TEXT,
     "processId" INTEGER,
     "processStartedAt" TEXT,

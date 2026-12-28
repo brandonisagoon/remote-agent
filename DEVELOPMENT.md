@@ -56,6 +56,9 @@ bun run lint    # prisma generate + config schema + tsc
 bun test
 ```
 
+After changing a Prisma model or enum that `packages/shared-types` uses, run
+`bun run db:generate` and commit `packages/shared-types/generated`.
+
 After changing the config schema in `lib/config.ts`, regenerate the JSON
 schema with `bun run config:schema`.
 

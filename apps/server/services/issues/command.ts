@@ -1,14 +1,11 @@
-import { IssueLinkSchema, IssueStepSchema, WebUrlSchema, type IssueStep } from "@remote-agent/shared-types";
+import { IssueLinkSchema, IssueOpeningStepSchema, IssueResponseSchema, WebUrlSchema, type IssueOpeningStep } from "@remote-agent/shared-types";
 import { z } from "zod";
 
 import { redactCredentials } from "../../../../lib/redact.ts";
 import { readRepositoryCommand, RepositoryCommandError } from "../launches/repository-command.ts";
 
 /** What a repository's `issues.status` prints last. */
-export const IssueStatusOutputSchema = z.object({
-  title: z.string(),
-  status: z.string(),
-  url: WebUrlSchema,
+export const IssueStatusOutputSchema = IssueResponseSchema.pick({ title: true, status: true, url: true }).extend({
   closed: z.boolean(),
   /** Nothing is left to open. */
   ready: z.boolean(),
@@ -31,9 +28,9 @@ function jsonLines(output: string): unknown[] {
   });
 }
 
-export function parseSteps(output: string): IssueStep[] {
+export function parseSteps(output: string): IssueOpeningStep[] {
   return jsonLines(output).flatMap((line) => {
-    const { data } = IssueStepSchema.safeParse(line);
+    const { data } = IssueOpeningStepSchema.safeParse(line);
     return data ? [{ step: data.step, message: redactCredentials(data.message) }] : [];
   });
 }

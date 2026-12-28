@@ -10,6 +10,7 @@ import { repoRoot } from "../../../../test-support/repo.ts";
 import type { IssueCommands } from "../../../../lib/config.ts";
 import { createPrismaClient } from "../../prisma.ts";
 import { createApp } from "../../app.ts";
+import { StartIssueResponseSchema } from "../../contracts.ts";
 import { stopRepositoryCommands } from "../launches/repository-command.ts";
 import { getAppLink, type IssueRepository } from "./index.ts";
 
@@ -45,7 +46,7 @@ function setup(issues: IssueCommands | undefined = commands, prisma = db.prisma)
 async function eventually(call: ReturnType<typeof setup>["call"], state: string) {
   for (let i = 0; i < 40; i++) {
     const { body } = await call("GET");
-    if (body.state === state) return body;
+    if (body.issue.state === state) return body;
     await Bun.sleep(50);
   }
   throw new Error(`It never became ${state}: ${JSON.stringify((await call("GET")).body)}`);
@@ -54,19 +55,22 @@ async function eventually(call: ReturnType<typeof setup>["call"], state: string)
 test("an issue goes from new to ready", async () => {
   const { call } = setup();
   expect(await call("GET")).toEqual({ status: 200, body: {
-    repositoryId: "proxy", issue: "ART-1", title: "Title of ART-1", status: "Todo", url: "https://linear.example.com/ART-1",
-    state: "new", steps: [], links: [], hasApp: true,
+    issue: { repositoryId: "proxy", identifier: "ART-1", title: "Title of ART-1", status: "Todo", url: "https://linear.example.com/ART-1", state: "new" },
+    opening: null, links: [], hasApp: true,
   } });
 
   const started = await call("POST");
-  expect([started.status, started.body.state]).toEqual([202, "running"]);
-  while (!(await call("GET")).body.steps.length) await Bun.sleep(20);
-  expect((await call("GET")).body.steps).toEqual([{ step: "env", message: "Making its env, api_key=[redacted]" }]);
+  expect([started.status, started.body.issue.state]).toEqual([202, "running"]);
+  while (!(await call("GET")).body.opening.steps.length) await Bun.sleep(20);
+  const { opening } = StartIssueResponseSchema.parse((await call("GET")).body);
+  // The process is the server's own business.
+  expect(Object.keys((await call("GET")).body.opening).sort()).toEqual(["createdAt", "error", "id", "issueIdentifier", "repositoryId", "startedAt", "state", "steps", "updatedAt"]);
+  expect(opening!.steps).toEqual([{ step: "env", message: "Making its env, api_key=[redacted]" }]);
 
   put("release");
-  expect(await eventually(call, "ready")).toMatchObject({ steps: [], links: [{ label: "Zed", url: "zed://file/x", desktop: true }] });
+  expect(await eventually(call, "ready")).toMatchObject({ opening: { state: "done" }, links: [{ label: "Zed", url: "zed://file/x", desktop: true }] });
   // Nothing is left to start, and its output is gone.
-  expect((await call("POST")).body.state).toBe("ready");
+  expect((await call("POST")).body.issue.state).toBe("ready");
   expect(runs()).toHaveLength(1);
   expect(readdirSync(path.join(folder, "install", "issue-openings"))).toEqual([]);
 });
@@ -75,14 +79,14 @@ test("a closed issue can't be started", async () => {
   put("closed");
   const { call } = setup();
   const { status, body } = await call("POST");
-  expect([status, body.state]).toEqual([202, "closed"]);
+  expect([status, body.issue.state]).toEqual([202, "closed"]);
   expect(runs()).toEqual([]);
 });
 
 test("requests at the same time start it once", async () => {
   const { call } = setup();
   const answers = await Promise.all(Array.from({ length: 5 }, () => call("POST")));
-  expect(answers.map(({ status, body }) => [status, body.state])).toEqual(Array(5).fill([202, "running"]));
+  expect(answers.map(({ status, body }) => [status, body.issue.state])).toEqual(Array(5).fill([202, "running"]));
   while (!runs().length) await Bun.sleep(20);
   await Bun.sleep(200);
   expect(runs()).toHaveLength(1);
@@ -92,11 +96,11 @@ test("a failure is shown, and it can be tried again", async () => {
   const { call } = setup();
   put("fails"); put("release");
   await call("POST");
-  expect(await eventually(call, "failed")).toMatchObject({ error: "The database is full", steps: [{ step: "env" }] });
+  expect(await eventually(call, "failed")).toMatchObject({ opening: { error: "The database is full", steps: [{ step: "env" }] } });
 
   rmSync(path.join(folder, "fails"));
   const again = await call("POST");
-  expect([again.body.state, again.body.error]).toEqual(["running", undefined]);
+  expect([again.body.issue.state, again.body.opening.error]).toEqual(["running", null]);
   await eventually(call, "ready");
 });
 
@@ -105,7 +109,7 @@ test("one that dies without a word has failed", async () => {
   await call("POST");
   while (!runs().length) await Bun.sleep(20);
   process.kill(Number(runs()[0]!.split(" ")[2]), "SIGKILL");
-  expect((await eventually(call, "failed")).error).toBe("It stopped before it finished.");
+  expect((await eventually(call, "failed")).opening.error).toBe("It stopped before it finished.");
 });
 
 test("a restart of the server doesn't stop it or lose it", async () => {
@@ -116,7 +120,7 @@ test("a restart of the server doesn't stop it or lose it", async () => {
     import { stopRepositoryCommands } from ${JSON.stringify(path.join(repoRoot(), "apps/server/services/launches/repository-command.ts"))};
     import { startOpening } from ${JSON.stringify(path.join(repoRoot(), "apps/server/services/issues/opening.ts"))};
     const prisma = createPrismaClient(${JSON.stringify(db.databaseUrl)});
-    await startOpening({ prisma, installRoot: ${JSON.stringify(path.join(folder, "install"))} }, { repositoryId: "proxy", issue: "ART-1" }, null, ${JSON.stringify([...commands.open, "ART-1"])}, ${JSON.stringify(folder)});
+    await startOpening({ prisma, installRoot: ${JSON.stringify(path.join(folder, "install"))} }, { repositoryId: "proxy", issue: "ART-1" }, { last: null, command: ${JSON.stringify([...commands.open, "ART-1"])}, cwd: ${JSON.stringify(folder)} });
     await stopRepositoryCommands();
     process.exit(0);
   `);
@@ -126,7 +130,7 @@ test("a restart of the server doesn't stop it or lose it", async () => {
   const prisma = createPrismaClient(db.databaseUrl);
   try {
     const { call } = setup(commands, prisma);
-    expect((await call("POST")).body.state).toBe("running");
+    expect((await call("POST")).body.issue.state).toBe("running");
     put("release");
     await eventually(call, "ready");
     expect(runs()).toHaveLength(1);
@@ -138,19 +142,19 @@ test("a restart of the server doesn't stop it or lose it", async () => {
 test("another process with the same ID isn't mistaken for it", async () => {
   const { call } = setup();
   await db.prisma.issueOpening.create({ data: {
-    repositoryId: "proxy", issueIdentifier: "ART-1", runId: "old", startedAt: new Date(), processId: process.pid, processStartedAt: "Thu Jan 1 00:00:00 1970",
+    repositoryId: "proxy", issueIdentifier: "ART-1", runId: "old", steps: [], startedAt: new Date(), processId: process.pid, processStartedAt: "Thu Jan 1 00:00:00 1970",
   } });
-  expect((await call("GET")).body.state).toBe("failed");
+  expect((await call("GET")).body.issue.state).toBe("failed");
 });
 
 test("one the server never got to start doesn't block the issue", async () => {
   const { call } = setup();
-  const create = (startedAt: Date) => db.prisma.issueOpening.create({ data: { repositoryId: "proxy", issueIdentifier: "ART-1", runId: "old", startedAt } });
+  const create = (startedAt: Date) => db.prisma.issueOpening.create({ data: { repositoryId: "proxy", issueIdentifier: "ART-1", runId: "old", steps: [], startedAt } });
   await create(new Date());
-  expect((await call("GET")).body.state).toBe("running");
+  expect((await call("GET")).body.issue.state).toBe("running");
   await db.prisma.issueOpening.deleteMany();
   await create(new Date(Date.now() - 2 * 60_000));
-  expect((await call("GET")).body.state).toBe("failed");
+  expect((await call("GET")).body.issue.state).toBe("failed");
 });
 
 test("a link goes to one request, and the others ask again", async () => {
@@ -214,5 +218,5 @@ test("stopping the server's own commands leaves an opening alone", async () => {
   const { call } = setup();
   await call("POST");
   await stopRepositoryCommands();
-  expect((await call("GET")).body.state).toBe("running");
+  expect((await call("GET")).body.issue.state).toBe("running");
 });

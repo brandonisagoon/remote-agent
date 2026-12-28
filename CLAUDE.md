@@ -191,11 +191,7 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 - The desktop app, CLI, delta-acp and `apps/host` may import only `lib/`, `management/`, and
   `types/` — enforced by `test/contracts/app-boundaries.test.ts`.
   Everything under `apps/server` is server-only, except its contracts.
-- `apps/server`, `apps/web` and `packages/*` are Bun workspaces. The API's Zod
-  contracts are `*.contract.ts` files beside their route, exported through
-  `apps/server/contracts.ts`, and import only Zod, each other and
-  `packages/shared-types` (the entities they share). The web app imports nothing
-  else of the server. Packages that only the server needs go in
+- `apps/server`, `apps/web` and `packages/*` are Bun workspaces. Packages that only the server needs go in
   `apps/server/package.json`, because the root's end up in the desktop app.
   `bunfig.toml` keeps installs hoisted. `apps/web` has its own `tsconfig.json`,
   so a mistake in it can't stop a server deploy.
@@ -233,6 +229,22 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
 
 ## Conventions
 
+- Types follow Cubic's chain, from the database to the client. So far only the
+  issue routes do; new routes must.
+  1. The Prisma model and its enums are the source. `bun run db:generate` turns
+     the models listed in `prisma/scripts/generate.ts` into Zod schemas in
+     `packages/shared-types/generated`. They're committed, and `bun run lint`
+     fails if they're out of date. Never edit them.
+  2. `packages/shared-types/<entity>/index.ts` has one independent type per
+     entity, with ISO strings for dates, built on the generated schemas. Import
+     it from the package root.
+  3. Services return Prisma's types. The route turns them into the shared ones,
+     and answers with flat siblings (`{ issue, opening, links }`), never nested.
+  4. A `*.contract.ts` file beside the route holds its parameter and response
+     schemas, made of shared types. It imports only Zod, shared types and other
+     contracts, and is exported through `apps/server/contracts.ts`. The route
+     parses its input with it, and the client parses the answer with the same
+     schema in a `hooks/api/<entity>` hook. Write no types by hand on the client.
 - Kebab-case file names. Explicit named exports in barrels, no `export *`.
 - Worktree seam: the server owns git (`worktree add`, path flattening). The
   configured remote base (for example `origin/staging`) is fetched before a

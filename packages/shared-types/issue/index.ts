@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+// ============================================
+// Identifiers and links
+// ============================================
+
 /** A repository's key in the machine config. */
 export const RepositoryIdSchema = z.string().max(128).regex(/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/);
 
@@ -33,12 +37,22 @@ export const IssueLinkSchema = z.object({
 });
 export type IssueLink = z.infer<typeof IssueLinkSchema>;
 
-export const IssueStepSchema = z.object({
-  step: z.string().min(1),
-  message: z.string(),
-});
-export type IssueStep = z.infer<typeof IssueStepSchema>;
+// ============================================
+// Response Schemas
+// ============================================
 
 /** closed: nothing to start. new: not started. running: being opened. failed: opening it stopped. ready: it can be worked on. */
 export const IssueStateSchema = z.enum(["closed", "new", "running", "failed", "ready"]);
 export type IssueState = z.infer<typeof IssueStateSchema>;
+
+/** An issue as its repository's `issues.status` command describes it. The tracker owns it, so it has no table. */
+export const IssueResponseSchema = z.object({
+  repositoryId: RepositoryIdSchema,
+  identifier: IssueIdentifierSchema,
+  title: z.string(),
+  /** The tracker's own name for it, such as "On Course". */
+  status: z.string(),
+  url: WebUrlSchema,
+  state: IssueStateSchema,
+});
+export type IssueResponse = z.infer<typeof IssueResponseSchema>;

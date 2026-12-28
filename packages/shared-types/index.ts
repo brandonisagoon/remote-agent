@@ -1,12 +1,20 @@
 export {
   IssueIdentifierSchema,
   IssueLinkSchema,
+  IssueResponseSchema,
   IssueStateSchema,
-  IssueStepSchema,
   LinkUrlSchema,
   RepositoryIdSchema,
   WebUrlSchema,
   type IssueLink,
+  type IssueResponse,
   type IssueState,
-  type IssueStep,
-} from "./issues/index.ts";
+} from "./issue/index.ts";
+export {
+  IssueOpeningResponseSchema,
+  IssueOpeningStateSchema,
+  IssueOpeningStepSchema,
+  type IssueOpeningResponse,
+  type IssueOpeningState,
+  type IssueOpeningStep,
+} from "./issue-opening/index.ts";

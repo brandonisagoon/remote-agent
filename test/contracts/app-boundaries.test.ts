@@ -75,7 +75,7 @@ function reached(entry: string): string[] {
     if (!/\.tsx?$/.test(file)) continue;
     for (const { path: name } of new Bun.Transpiler({ loader: "tsx" }).scanImports(readFileSync(path.join(ROOT, file), "utf8"))) {
       files.add(name === "@remote-agent/shared-types" ? "packages/shared-types/index.ts"
-        : name.startsWith(".") ? path.join(path.dirname(file), name) : name);
+        : name.startsWith(".") ? path.join(path.dirname(file), /\.tsx?$/.test(name) ? name : `${name}.ts`) : name);
     }
   }
   return [...files];
@@ -112,5 +112,11 @@ describe("app dependency boundaries", () => {
     const outside = reached("apps/server/contracts.ts").filter((name) =>
       name !== "zod" && name !== "apps/server/contracts.ts" && !name.endsWith(".contract.ts") && !name.startsWith("packages/shared-types/"));
     expect(outside).toEqual([]);
+  });
+
+  test("the server's contracts are all exported to its clients", () => {
+    const exported = reached("apps/server/contracts.ts");
+    expect(tsFiles(path.join(ROOT, "apps/server/routes")).map((file) => path.relative(ROOT, file))
+      .filter((file) => file.endsWith(".contract.ts") && !exported.includes(file))).toEqual([]);
   });
 });

@@ -1,8 +1,6 @@
-import type { z } from "zod";
-
 export const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:9000";
 
-/** `status` is undefined when the server didn't answer. */
+/** The message is for people. `status` is undefined when the server didn't answer. */
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -21,11 +19,12 @@ const REASONS: Record<number, string> = {
   404: "The server doesn't have this repository, or the repository's config has no commands for issues.",
 };
 
-/** Calls the server as the signed-in user, and checks its answer. */
-export async function apiFetch<T>(
-  path: string,
-  { schema, getToken, ...init }: { schema: z.ZodType<T>; getToken: GetToken } & RequestInit,
-): Promise<T> {
+function reasonIn(body: unknown): string | undefined {
+  return body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : undefined;
+}
+
+/** Calls the server as the signed-in user. Returns raw JSON: parse it with the route's contract. */
+export async function apiFetch(path: string, { getToken, ...init }: { getToken: GetToken } & RequestInit): Promise<unknown> {
   const token = await getToken();
   let response: Response;
   try {
@@ -40,11 +39,6 @@ export async function apiFetch<T>(
     throw new ApiError("The server isn't answering. Its machine may be asleep or offline.");
   }
   const body: unknown = await response.json().catch(() => undefined);
-  if (!response.ok) {
-    const reason = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : undefined;
-    throw new ApiError(REASONS[response.status] ?? reason ?? `The server answered ${response.status}.`, response.status);
-  }
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) throw new ApiError("The server answered with something this page doesn't understand. One of them may need an update.", response.status);
-  return parsed.data;
+  if (!response.ok) throw new ApiError(REASONS[response.status] ?? reasonIn(body) ?? `The server answered ${response.status}.`, response.status);
+  return body;
 }

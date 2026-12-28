@@ -1,10 +1,9 @@
 import {
   IssueIdentifierSchema,
   IssueLinkSchema,
-  IssueStateSchema,
-  IssueStepSchema,
+  IssueOpeningResponseSchema,
+  IssueResponseSchema,
   RepositoryIdSchema,
-  WebUrlSchema,
 } from "@remote-agent/shared-types";
 import { z } from "zod";
 
@@ -14,18 +13,12 @@ export const IssueParamsSchema = z.object({
 });
 export type IssueParams = z.infer<typeof IssueParamsSchema>;
 
-export const IssueResponseSchema = IssueParamsSchema.extend({
-  title: z.string(),
-  /** The tracker's own name for it, such as "On Course". */
-  status: z.string(),
-  url: WebUrlSchema,
-  state: IssueStateSchema,
-  /** Only while it's running or failed. */
-  steps: z.array(IssueStepSchema),
-  /** Why it failed. */
-  error: z.string().optional(),
+export const IssueDetailResponseSchema = z.object({
+  issue: IssueResponseSchema,
+  /** Null if the server never opened it. */
+  opening: IssueOpeningResponseSchema.nullable(),
   /** Only once it's ready. */
   links: z.array(IssueLinkSchema),
   hasApp: z.boolean(),
 });
-export type IssueResponse = z.infer<typeof IssueResponseSchema>;
+export type IssueDetailResponse = z.infer<typeof IssueDetailResponseSchema>;

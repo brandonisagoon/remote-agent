@@ -2,6 +2,8 @@
 
 `apps/web` opens a repository's issue from any device: `/open?repository=<id>&issue=<ID>` shows the issue, starts it, and links to it once it's ready. The server runs the repository's own commands for all of that, and never starts an agent.
 
+One server and one web app serve every repository. The address says which one, so adding a repository only takes its own config.
+
 ## The repository's commands
 
 Set these in the repository's `.remote-agent.config.json`. They're read when the server starts.
@@ -26,7 +28,7 @@ An opening goes on while the server restarts or updates, and its state is in the
 
 ## API
 
-- `GET /api/issues/:repositoryId/:issue`: the issue, with `state` as `closed`, `new`, `running`, `failed` or `ready`.
+- `GET /api/issues/:repositoryId/:issue`: `{ issue, opening, links, hasApp }`. `issue.state` is `closed`, `new`, `running`, `failed` or `ready`. `opening` is the last run of `open` with its steps and error, or null.
 - `POST` to the same path starts it and answers 202. Repeating it is safe.
 - `POST .../app`: 200 with `{"url"}`, or 202 with `{"pending": true}` when the app needs longer than 50 seconds. Ask again. Each link goes to one request.
 

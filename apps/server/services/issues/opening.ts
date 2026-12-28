@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, rmSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import type { IssueParams } from "../../contracts.ts";
-import type { IssueOpening, PrismaClient } from "../../../../generated/prisma/client.ts";
+import type { IssueOpening, IssueOpeningState, PrismaClient } from "../../../../generated/prisma/client.ts";
 import { redactCredentials } from "../../../../lib/redact.ts";
 import { parseSteps } from "./command.ts";
 import { processStartedAt } from "./process.ts";
@@ -46,27 +47,28 @@ async function update({ prisma, installRoot }: Context, opening: IssueOpening): 
     : await processStartedAt(opening.processId) === opening.processStartedAt;
   // After looking for the process, so that what it printed last isn't missed.
   const files = outputFiles(installRoot, opening.runId);
-  const steps = parseSteps(await readEnd(files.stdout, 1_000_000));
-  const last = steps.at(-1);
+  const printed = parseSteps(await readEnd(files.stdout, 1_000_000));
+  const last = printed.at(-1);
+  // `issue` repeats what `issues.status` says, and the other two are the outcome.
+  const steps = printed.filter(({ step }) => !["issue", "done", "error"].includes(step));
 
-  let state = "running", error: string | null = null;
+  let state: IssueOpeningState = "running", error: string | null = null;
   if (last?.step === "done") state = "done";
   else if (last?.step === "error") [state, error] = ["failed", last.message];
   else if (!alive) {
     state = "failed";
-    const printed = redactCredentials(Bun.stripANSI(await readEnd(files.stderr, 4096))).trim().split("\n").slice(-10).join("\n");
-    error = ["It stopped before it finished.", printed].filter(Boolean).join("\n");
+    const problem = redactCredentials(Bun.stripANSI(await readEnd(files.stderr, 4096))).trim().split("\n").slice(-10).join("\n");
+    error = ["It stopped before it finished.", problem].filter(Boolean).join("\n");
   } else if (age > LIMIT_MS && opening.processId !== null) {
     state = "failed";
     error = "It was stopped because it took longer than 30 minutes.";
     try { process.kill(-opening.processId, "SIGKILL"); } catch { /* It just ended. */ }
   }
 
-  const saved = JSON.stringify(steps);
-  if (state === "running" && saved === opening.steps) return opening;
+  if (state === "running" && isDeepStrictEqual(steps, opening.steps)) return opening;
   const { count } = await prisma.issueOpening.updateMany({
     where: { runId: opening.runId, state: "running" },
-    data: { state, steps: saved, error },
+    data: { state, steps, error },
   });
   if (state !== "running" && count) for (const file of [files.stdout, files.stderr]) rmSync(file, { force: true });
   // Another request may have finished it first.
@@ -79,12 +81,12 @@ async function claim({ prisma }: Context, { repositoryId, issue }: IssueParams, 
   if (last) {
     const { count } = await prisma.issueOpening.updateMany({
       where: { runId: last.runId, state: { not: "running" } },
-      data: { runId, startedAt, state: "running", steps: "[]", error: null, processId: null, processStartedAt: null },
+      data: { runId, startedAt, state: "running", steps: [], error: null, processId: null, processStartedAt: null },
     });
     return count ? runId : undefined;
   }
   try {
-    await prisma.issueOpening.create({ data: { repositoryId, issueIdentifier: issue, runId, startedAt } });
+    await prisma.issueOpening.create({ data: { repositoryId, issueIdentifier: issue, runId, startedAt, steps: [] } });
     return runId;
   } catch (error) {
     if ((error as { code?: string }).code === UNIQUE_VIOLATION) return undefined;
@@ -93,10 +95,12 @@ async function claim({ prisma }: Context, { repositoryId, issue }: IssueParams, 
 }
 
 /** Runs `command` for the issue. It leads its own process group, so neither a restart of the server nor
- * `stopRepositoryCommands` stops it. Returns false if another request started one since `last` was read. */
-export async function startOpening(context: Context, params: IssueParams, last: IssueOpening | null, command: string[], cwd: string): Promise<boolean> {
+ * `stopRepositoryCommands` stops it. Returns null if another request started one since `last` was read. */
+export async function startOpening(context: Context, params: IssueParams, { last, command, cwd }: {
+  last: IssueOpening | null; command: string[]; cwd: string;
+}): Promise<IssueOpening | null> {
   const runId = await claim(context, params, last);
-  if (!runId) return false;
+  if (!runId) return null;
   const { prisma, installRoot } = context;
   const files = outputFiles(installRoot, runId);
   mkdirSync(files.folder, { recursive: true, mode: 0o700 });
@@ -105,21 +109,19 @@ export async function startOpening(context: Context, params: IssueParams, last: 
   try {
     child = Bun.spawn(command, { cwd, env: Bun.env, detached: true, stdin: "ignore", stdout, stderr });
   } catch (error) {
-    await prisma.issueOpening.updateMany({
+    for (const file of [files.stdout, files.stderr]) rmSync(file, { force: true });
+    return prisma.issueOpening.update({
       where: { runId },
       data: { state: "failed", error: redactCredentials(error instanceof Error ? error.message : String(error)) },
     });
-    for (const file of [files.stdout, files.stderr]) rmSync(file, { force: true });
-    return true;
   } finally {
     closeSync(stdout);
     closeSync(stderr);
   }
   child.unref();
-  await prisma.issueOpening.updateMany({
+  return prisma.issueOpening.update({
     where: { runId },
     // Empty if it's already gone, which no process matches.
     data: { processId: child.pid, processStartedAt: await processStartedAt(child.pid) ?? "" },
   });
-  return true;
 }
