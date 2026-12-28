@@ -59,7 +59,7 @@ its last lines on the task and leaves its folder; the retry runs the command
 again.
 
 To remove these worktrees when their issue is completed or canceled, add
-[`cleanupOnClose`](done-retirement.md#exception-cleanuponclose).
+[`cleanupOnClose`](cleanup-on-close.md).
 
 ## Service-owned contract
 

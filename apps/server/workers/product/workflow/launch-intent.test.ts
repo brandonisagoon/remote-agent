@@ -141,7 +141,7 @@ async function fixture(description: string, overrides: { issue?: Partial<Workflo
   return { config, repository, runtime, modes, compositions, composedRoots, execute, deliver, launchText, issue, prisma: db.prisma,
     onReadIssue: (read: WorkflowWorkerDependencies["getIssue"]) => { dependencies.getIssue = read; },
     onReadComments: (read: NonNullable<WorkflowWorkerDependencies["readComments"]>) => { dependencies.readComments = read; },
-    failNextEnsure: () => { failEnsure = true; }, onVerifyRelease: (verify: WorkflowWorkerDependencies["verifyRelease"]) => { dependencies.verifyRelease = verify; }, onCompose: (hook: () => Promise<void>) => { beforeCompose = hook; } };
+    failNextEnsure: () => { failEnsure = true; }, onCompose: (hook: () => Promise<void>) => { beforeCompose = hook; } };
 }
 
 function split(text: string) {
@@ -556,55 +556,6 @@ test("a planning launch whose composition fails dispatches the read-only blocker
   expect((await f.prisma.remoteTask.findFirstOrThrow()).phase).toBe("blocked");
 });
 
-
-test("fresh workflow uses the selected immutable release while retry preserves its task pin", async () => {
-  const f = await fixture("Planning only — historical filing note");
-  f.onVerifyRelease(async () => {}); // This selection fixture has no installed checkout.
-  const bootRevision = f.repository.tooling.revision;
-  writeFileSync(path.join(f.repository.root, "release-b.txt"), "release B");
-  git(f.repository.root, "add", "."); git(f.repository.root, "commit", "-qm", "release B");
-  const selectedRevision = git(f.repository.root, "rev-parse", "HEAD");
-  const checkout = path.join(directory!, "prepared-b"); mkdirSync(checkout);
-  await f.prisma.toolingRelease.create({ data: { id: "release-b", repositoryId: f.repository.id,
-    revision: selectedRevision, tree: git(f.repository.root, "rev-parse", "HEAD^{tree}"), policyBlob: "c".repeat(40), checkout,
-    manifest: { contract: "remote-agent.tooling-release/v1", serverProtocol: { min: 1, max: 1 }, stateFormats: {} },
-    lockfileDigest: "fixture", bunVersion: "fixture" } });
-  await f.prisma.toolingSelection.create({ data: { repositoryId: f.repository.id, releaseId: "release-b", generation: 1, activatedAt: new Date() } });
-  const first = await f.execute(reaction());
-  expect(first.status).not.toBe("failed");
-  const task = await f.prisma.remoteTask.findUniqueOrThrow({ where: { requestKey: "run-1" } });
-  expect(task.toolingRevision).toBe(selectedRevision);
-  expect(task.pinnedToolingRoot).toBe(checkout);
-  expect(f.composedRoots).toEqual([checkout]);
-  expect(await f.launchText()).toContain("authority: verified configured owner action");
-  // Durable retry keeps the original task and pin even after selection changes.
-  await f.prisma.toolingRelease.create({ data: { id: "release-a", repositoryId: f.repository.id,
-    revision: bootRevision, tree: "a".repeat(40), policyBlob: "c".repeat(40), checkout: f.repository.root,
-    manifest: { contract: "remote-agent.tooling-release/v1", serverProtocol: { min: 1, max: 1 }, stateFormats: {} }, lockfileDigest: "fixture", bunVersion: "fixture" } });
-  await f.prisma.toolingSelection.update({ where: { repositoryId: f.repository.id }, data: { releaseId: "release-a", generation: 2 } });
-  await f.execute(reaction());
-  expect(await f.prisma.remoteTask.count()).toBe(1);
-  expect((await f.prisma.remoteTask.findUniqueOrThrow({ where: { id: task.id } })).toolingRevision).toBe(selectedRevision);
-  expect(await f.prisma.runtimeInstruction.count({ where: { id: "launch:run-1" } })).toBe(1);
-});
-
-test("a selected checkout failing integrity cannot run the fresh-launch composer or fallback", async () => {
-  const f = await fixture("Implement the approved fix");
-  const revision = f.repository.tooling.revision;
-  const release = { id: "missing-release", repositoryId: f.repository.id, revision,
-    tree: "c".repeat(40), policyBlob: "d".repeat(40), checkout: path.join(directory!, "missing-checkout"),
-    manifest: { contract: "remote-agent.tooling-release/v1" as const, serverProtocol: { min: 1, max: 1 }, stateFormats: {} } };
-  await f.prisma.toolingRelease.create({ data: { ...release, lockfileDigest: "fixture", bunVersion: "fixture" } });
-  const task = await beginTask(f.prisma, { requestKey: "integrity-launch", repository: f.repository, machineId: f.config.machine, branchName: "codex/integrity" });
-  let composed = false, fallback = false;
-  await expect(prepareTaskPrompt({ prisma: f.prisma, task, repository: f.repository, installRoot: f.config.installRoot,
-    worktreePath: f.repository.root, provider: "codex", seed: "Implement", release,
-    compose: async () => { composed = true; return "must not run"; },
-    resolveCompatibility: async () => { fallback = true; throw new Error("must not run"); },
-  })).rejects.toThrow();
-  expect(composed).toBe(false); expect(fallback).toBe(false);
-  expect(await f.prisma.remoteTask.findUniqueOrThrow({ where: { id: task.id } })).toMatchObject({ phase: "blocked", environmentStatus: "degraded", pinnedToolingRoot: null });
-});
 
 test("a repository worktree command decides where the agent starts, and its failure starts none until the retry succeeds", async () => {
   const f = await fixture("Implement it.");

@@ -16,7 +16,7 @@ index e2ce7ffba13e9ec10bb7f320facb71be90f042ed..e19a8553c390212240ca61451d5f3c55
 +      // https://github.com/tursodatabase/libsql-client-ts/issues/350
 +      let tx;
 +      if (this.client.protocol === "file") {
-+        await this.client.execute("BEGIN DEFERRED");
++        await this.client.execute("BEGIN IMMEDIATE");
 +        let closed = false;
 +        tx = {
 +          execute: (query) => {
@@ -64,7 +64,7 @@ index 0913bc0339471e7a96594d5441b1dd39f9d9ec0e..be3f540fe9c6f61caace16c8bd268cae
 +      // https://github.com/tursodatabase/libsql-client-ts/issues/350
 +      let tx;
 +      if (this.client.protocol === "file") {
-+        await this.client.execute("BEGIN DEFERRED");
++        await this.client.execute("BEGIN IMMEDIATE");
 +        let closed = false;
 +        tx = {
 +          execute: (query) => {

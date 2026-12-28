@@ -123,12 +123,6 @@ export interface AgentSessionRuntime {
    * clearing stale active state. Never infers an instruction's outcome. */
   reconcileInterruptedSession?(sessionId: string): Promise<AgentRuntimeSession>;
   /** Process-local observation; absence of owned work never proves idle. */
-  /** Release only locally owned idle provider transports. The caller's exact
-   * task checks and durable transition run under the same runtime reservation.
-   * stopped-only signals nothing: it requires absent original providers and
-   * supplies their immutable evidence for logical closed-task settlement. */
-  releaseIdleTransports?(input: { sessionIds: string[]; mode?: "stopped-only"; check: () => Promise<void>; commit: (evidence?: ClosedProviderEvidence[], assertUnchanged?: () => Promise<void>) => Promise<void> }): Promise<void>;
-  assertClosedProviderAbsent?(sessionId: string): Promise<void>;
   /** Operator-only logical settlement; never opens/closes/signals a provider. */
   withClosedFamilyReservation?<T>(input: ClosedFamilyReservation<T>): Promise<T>;
   observeSessionActivity?(sessionId: string): { state: "executing" | "queued" | "unknown"; observedAt: number; requestId?: string };

@@ -1,16 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { awaitsCloseCleanup } from "../tasks/task-state.ts";
-import { cleanupTransportAllowsInstruction } from "../tasks/cleanup-transport.ts";
-import { cleanupInstructionAllows, prepareQueuedCleanupTransport, CLEANUP_INSTRUCTION, type CleanupInboxStore } from "../tasks/cleanup-inbox.ts";
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "../../../../generated/prisma/client.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import { isCurrentMergeApproval } from "../tasks/completion.ts";
 import { bindSourceTurn, sourceReplyInstructions } from "./source-messages.ts";
 import { deliverMessageControls } from "./message-controls.ts";
+import { cancelRemovedInstruction, isRemovedInstruction } from "./removed-instructions.ts";
 import { continuationFor, continueInterruptedTurns, currentAttempt, FRESH_CONTINUATION } from "./interrupted-turns.ts";
 import { TURN_INTERRUPTED } from "./turn-ids.ts";
-import { prepareSourceToolingTurn, recordSourceToolingFailure } from "./tooling-turn.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
 
 const active = new WeakMap<AgentSessionRuntime, Set<string>>();
@@ -64,7 +62,6 @@ export async function resolveTaskInstruction(prisma: PrismaClient, runtime: Agen
       if (!input.ownerAuthenticated) throw new QueuedCancellationAuthenticationError();
       if (!input.requestKey?.trim()) throw new Error("Queued cancellation requires a stable resolution request key");
       if (owned.instruction.executionRequestId !== null || decisions.length) throw new Error("Queued instruction has prior execution or resolution history");
-      if (await store.runtimeMetadataEvent.findFirst({ where: { runtimeSessionId: owned.session.id, source: "cleanup-inbox", action: CLEANUP_INSTRUCTION, key } })) throw new Error("Typed cleanup instructions require their cleanup lifecycle");
       if (await store.runtimeLifecycleEvent.findFirst({ where: { runtimeSessionId: owned.session.id, OR: [{ requestId: key }, { requestId: { startsWith: `${key}:retry:` } }] } })) throw new Error("Queued instruction has execution lifecycle history");
     }
     return { ...owned, resolved: false, queuedCancel };
@@ -105,11 +102,11 @@ async function instructionRequestId(prisma: PrismaClient, receipt: { id: string;
   return retry ? `${receipt.id}:retry:${retry.sequence}` : receipt.id;
 }
 
-async function instructionAuthorityAllows(prisma: Prisma.TransactionClient, receipt: { id: string; sessionId: string }, config?: ServerConfig) {
-  if (!(await (await import("../tasks/configuration-repair-wakeup.ts")).configurationRepairInstructionAllows(prisma, config, receipt))) return false;
-  if (!(await (await import("../tasks/compute-admission.ts")).computeInstructionAllows(prisma, receipt))) return false;
-  if (!(await cleanupTransportAllowsInstruction(prisma, receipt))) return false;
-  if (!(await cleanupInstructionAllows(prisma, receipt))) return false;
+async function instructionAuthorityAllows(prisma: Prisma.TransactionClient, receipt: { id: string; sessionId: string }) {
+  if (await isRemovedInstruction(prisma, receipt)) {
+    await cancelRemovedInstruction(prisma, receipt);
+    return false;
+  }
   const dispatch = await prisma.runtimeMetadataEvent.findFirst({ where: {
     runtimeSessionId: receipt.sessionId, action: "workflow-dispatch", key: receipt.id,
   }, orderBy: { sequence: "desc" } });
@@ -143,7 +140,6 @@ export async function queueInstruction(prisma: Pick<PrismaClient, "runtimeInstru
 }
 
 async function sourceAuthorityAllows(prisma: PrismaClient, config: ServerConfig | undefined, receipt: { id: string; sessionId: string; sourceMessageId: string | null }) {
-  if (!(await (await import("../tasks/configuration-repair-wakeup.ts")).configurationRepairSourceAllows(prisma, config, receipt))) return false;
   if (!receipt.sourceMessageId) return true;
   if (!config) return false;
   try {
@@ -218,34 +214,18 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
         if (session.status === "active" || session.status === "provisioning") continue;
         const task = await prisma.remoteTask.findUnique({ where: { worktreePath: session.cwd } });
         if (task && (task.ownerPaused || task.phase === "closed" || await awaitsCloseCleanup(prisma, task.id))) continue;
-        if (!(await instructionAuthorityAllows(prisma, receipt, config))) continue;
-        try {
-          if (!(await prepareQueuedCleanupTransport({ prisma, runtime, config, receipt }))) continue;
-        } catch {
-          // This exact queued item remains retryable. A blocked provider family
-          // must not prevent unrelated owners' instructions from dispatching.
-          continue;
-        }
+        if (!(await instructionAuthorityAllows(prisma, receipt))) continue;
         const continuation = await continuationFor(prisma, receipt);
         const requestId = await currentAttempt(prisma, continuation?.requestId ?? await instructionRequestId(prisma, receipt));
-        let toolingTurn: Awaited<ReturnType<typeof prepareSourceToolingTurn>> | undefined;
-        try {
-          if (config) toolingTurn = await prepareSourceToolingTurn({ prisma, config, receipt, requestId });
-        } catch (error) {
-          if (await recordSourceToolingFailure(prisma, receipt, error))
-            console.warn(`Source instruction ${receipt.id} awaits tooling reconciliation: ${error instanceof Error ? error.message : String(error)}`);
-          continue;
-        }
         running.add(receipt.id);
         void (async () => {
           try {
-            const turn = runtime.startTurn({ sessionId: receipt.sessionId, requestId, text: (continuation?.text ?? toolingTurn?.text ?? receipt.text) + (receipt.sourceMessageId && !continuation?.reattach ? sourceReplyInstructions(receipt.sourceMessageId, session.agent) : ""), beforeStart: async () => {
+            const turn = runtime.startTurn({ sessionId: receipt.sessionId, requestId, text: (continuation?.text ?? receipt.text) + (receipt.sourceMessageId && !continuation?.reattach ? sourceReplyInstructions(receipt.sourceMessageId, session.agent) : ""), beforeStart: async () => {
               if (!(await sourceAuthorityAllows(prisma, config, receipt))) return false;
               return prisma.$transaction(async (tx) => {
               const currentTask = await tx.remoteTask.findUnique({ where: { worktreePath: session.cwd } });
               if (currentTask && (currentTask.ownerPaused || currentTask.phase === "closed" || await awaitsCloseCleanup(tx, currentTask.id))) return false;
-              if (!(await instructionAuthorityAllows(tx, receipt, config))) return false;
-              if (toolingTurn && !(await toolingTurn.claim(tx))) return false;
+              if (!(await instructionAuthorityAllows(tx, receipt))) return false;
               const claim = await tx.runtimeInstruction.updateMany({ where: { id: receipt.id, state: "queued" }, data: { state: "dispatching", detail: null, executionRequestId: requestId } });
               if (claim.count && receipt.sourceMessageId) await bindSourceTurn(tx, receipt.sourceMessageId, receipt.sessionId, requestId);
               return claim.count > 0;
@@ -266,21 +246,10 @@ export async function deliverInstructions(prisma: PrismaClient, runtime: AgentSe
   } finally { flushing.delete(runtime); }
 }
 
-/** One coalesced inbox tick. Compute selection (which may wait on a slow
- * physical accounting scan) runs detached and coalesced in its own scheduler;
- * message controls and instruction delivery never wait for it. */
-export function createInstructionTick(prisma: PrismaClient, runtime: AgentSessionRuntime, config: ServerConfig, dependencies: {
-  scheduleCompute?: (input: { prisma: PrismaClient; machineId: string; policy: NonNullable<ServerConfig["compute"]>; config: ServerConfig; runtime: AgentSessionRuntime }) => Promise<unknown>;
-} = {}) {
+/** One coalesced inbox tick. */
+export function createInstructionTick(prisma: PrismaClient, runtime: AgentSessionRuntime, config: ServerConfig) {
   let delivering: Promise<void> | undefined;
   return () => {
-    if (config.compute?.enabled) {
-      const policy = config.compute;
-      void (dependencies.scheduleCompute
-        ? dependencies.scheduleCompute({ prisma, machineId: config.machine, policy, config, runtime })
-        : import("../tasks/compute-admission.ts").then(module => module.scheduleComputeOffers({ prisma, machineId: config.machine, policy, config, runtime })))
-        .catch(() => console.error("Compute admission requires reconciliation"));
-    }
     if (delivering) return delivering;
     delivering = deliverMessageControls(prisma, runtime, async (message) => {
       const { tracker } = await import("../../integrations/tracker/port.ts");

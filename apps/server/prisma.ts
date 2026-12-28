@@ -14,6 +14,10 @@ import { DiagnosticPrismaLibSql } from "./database-diagnostic.ts";
  * transaction without releasing it deterministically (libsql-client-ts#350),
  * which exhausted handles and stalled webhook launches. Keep the patch until
  * an upstream replacement passes prisma.test.ts without forced GC.
+ *
+ * The patch also takes the write lock when a transaction begins. If another
+ * process writes after a transaction's first read, SQLite refuses its write
+ * without waiting for the busy timeout.
  */
 export function createPrismaClient(databaseUrl: string): PrismaClient {
   const adapter = new DiagnosticPrismaLibSql({ url: databaseUrl });

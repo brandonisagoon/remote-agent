@@ -1,7 +1,6 @@
 import { assertNativeSession } from "../../services/launches/native-takeover.ts";
 import type { ClosedFamilyReservation, ClosedProviderEvidence } from "../../../../types/runtime/closed-family.ts";
 import { readClosedFamilyOwnership, closedFamilyDigest } from "../../services/sessions/closed-family-ownership.ts";
-import { cleanupExecutionDirectory, CleanupTransportBlockedError } from "../../services/tasks/cleanup-transport.ts";
 import { assertRequestActive } from "../../request-lifetime.ts";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -67,6 +66,9 @@ import { PROVIDERS } from "../../../../lib/providers.ts";
 import { deltaStateDir, endDeltaThreadLinks, latestDeltaAppTurn, linkDeltaThread } from "../../services/delta/threads.ts";
 
 /** How long a stopping server waits for cancelled turns to be saved. */
+/** The runtime refused to start, so the session itself hasn't failed. */
+class SessionUnavailableError extends Error {}
+
 const SETTLE_TURNS_MS = 3_000;
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
@@ -295,7 +297,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
   async ensureSession(
     input: EnsureAgentSessionInput,
   ): Promise<AgentRuntimeSession> {
-    if (this.shuttingDown) throw new CleanupTransportBlockedError("Session runtime is shutting down");
+    if (this.shuttingDown) throw new SessionUnavailableError("Session runtime is shutting down");
     const repository = input.repositoryId
       ? getRepositoryConfig(this.config, input.repositoryId)
       : resolveRepositoryForCwd(this.config, input.cwd);
@@ -314,8 +316,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       labels: resolveInitialSessionLabels(repository, input.labels),
     });
     try {
-      if (this.shuttingDown || this.recoveringSessions.has(row.id)) throw new CleanupTransportBlockedError("Session transport transition is in progress");
-      await cleanupExecutionDirectory({ prisma: this.prisma, config: this.config, sessionId: row.id });
+      if (this.shuttingDown || this.recoveringSessions.has(row.id)) throw new SessionUnavailableError("Session transport transition is in progress");
       const task = await this.prisma.remoteTask.findUnique({ where: { worktreePath: row.cwd } });
       const started = await this.host.startSession({
         ...this.launch(row.id),
@@ -338,7 +339,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
         configOptions: started.configOptions,
       });
     } catch (error) {
-      if (!(error instanceof CleanupTransportBlockedError)) await updateRuntimeSessionState(this.prisma, row.id, {
+      if (!(error instanceof SessionUnavailableError)) await updateRuntimeSessionState(this.prisma, row.id, {
         status: "error",
         recoveryDetail: error instanceof Error ? error.message : String(error),
       });
@@ -438,7 +439,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     beforeStart?: () => Promise<boolean>;
     onElicitation?: AgentElicitationHandler;
   }): AgentRuntimeTurn {
-    if (this.shuttingDown) throw new CleanupTransportBlockedError("Session runtime is shutting down");
+    if (this.shuttingDown) throw new SessionUnavailableError("Session runtime is shutting down");
     if (this.recoveringSessions.has(input.sessionId)) throw new Error("Session is being reconciled; retry after recovery finishes");
     const requestId = input.requestId ?? randomUUID();
     const queue = new AsyncPushQueue<AgentRuntimeEvent>();
@@ -480,8 +481,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
           queue.close();
           return;
         }
-        const executionCwd = await cleanupExecutionDirectory({ prisma: this.prisma, config: this.config, sessionId: session.id, requestId });
-        await this.handleFor(session, executionCwd);
+        await this.handleFor(session);
         if (signal.aborted) throw new Error("Waiting turn cancelled");
         // Conditional on the row still being open: a close that landed after
         // the checks above refuses the turn instead of reviving the session.
@@ -507,7 +507,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
             mode: input.mode ?? "prompt",
             // Without a handler, acpx resolves planning questions non-interactively.
             askInput: Boolean(input.onElicitation),
-          }, signal, executionCwd);
+          }, signal);
         } catch (error) {
           signal.removeEventListener("abort", cancelInHost);
           this.activeTurns.delete(session.id);
@@ -528,7 +528,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       const message = error instanceof Error ? error.message : String(error);
       completion.resolve(signal.aborted ? { status: "cancelled", stopReason: this.shuttingDown ? TURN_INTERRUPTED : "cancelled" } : { status: "failed", error: message });
       queue.close();
-      if (!signal.aborted && !(error instanceof CleanupTransportBlockedError)) await this.prisma.runtimeSession.updateMany({
+      if (!signal.aborted && !(error instanceof SessionUnavailableError)) await this.prisma.runtimeSession.updateMany({
         where: { id: input.sessionId, status: { not: "closed" }, closedAt: null },
         data: { status: "error", recoveryDetail: message },
       }).catch(() => undefined);
@@ -556,14 +556,14 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     };
   }
 
-  private async startInHost(request: StartTurnRequest, signal: AbortSignal, executionCwd: string | undefined): Promise<void> {
+  private async startInHost(request: StartTurnRequest, signal: AbortSignal): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.host.startTurn(request);
       } catch (error) {
         // A host that restarted after the agent was resumed doesn't have that agent.
         if (!this.turnsOutliveServer || attempt === START_ATTEMPTS || (await this.whenHostIsBack(() => this.ownedSession(request.sessionId)))?.agent || signal.aborted) throw error;
-        await this.handleFor(await this.requireOpenSession(request.sessionId), executionCwd);
+        await this.handleFor(await this.requireOpenSession(request.sessionId));
       }
     }
   }
@@ -875,8 +875,8 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     if (this.recoveringSessions.has(sessionId)) throw new Error("Session is being reconciled");
     const { closed } = await this.host.closeSession({ requestId: randomUUID(), sessionId, reason });
     if (!closed && !isUnusedLink(session)) {
-      // A confirmed cleanup can close its original logical session after a
-      // restart without spawning a provider inside the now-retired checkout.
+      // A session can be closed after a restart without starting its agent
+      // again in a worktree that may be gone.
       const record = await this.loadRecord(session);
       if (!record || record.cwd !== session.cwd || record.acpSessionId !== session.acpxSessionId) throw new Error("Provider close identity is unavailable");
       await this.assertProviderStopped(record);
@@ -954,7 +954,7 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       const session = await this.prisma.runtimeSession.findUnique({ where: { id } });
       if (session && ["idle", "closed"].includes(session.status)) idle.push(id);
     }
-    if (idle.length) await this.releaseIdleTransports({ sessionIds: idle, check: async () => {}, commit: async () => {} });
+    if (idle.length) await this.releaseIdleTransports(idle);
   }
 
   /** The host goes on with them, and the next server picks them up. */
@@ -978,24 +978,6 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       Promise.allSettled([...this.turnChains].filter(([sessionId]) => !delta.has(sessionId)).map(([, chain]) => chain)),
       Bun.sleep(SETTLE_TURNS_MS),
     ]);
-  }
-
-  /** Historical rows confer no transport ownership. This observer never opens,
-   * adopts or closes a provider, including a closed row with a live process. */
-  async assertClosedProviderAbsent(sessionId: string): Promise<void> {
-    const busy = async () => Boolean((await this.ownedSession(sessionId))?.agent) || this.activeTurns.has(sessionId) || this.turnChains.has(sessionId)
-      || this.recoveringSessions.has(sessionId) || Boolean(this.waitingTurns.get(sessionId)?.size);
-    const session = await this.prisma.runtimeSession.findUniqueOrThrow({ where: { id: sessionId } });
-    if (session.status !== "closed" || await busy()) throw new Error("Closed historical provider still has live or uncertain ownership");
-    const record = session.acpxRecordId ? await this.readRecord(session.acpxRecordId) : null;
-    if (!record || record.acpxRecordId !== session.acpxRecordId || record.cwd !== session.cwd || record.acpSessionId !== session.acpxSessionId
-      || record.agentSessionId !== (session.agentSessionId ?? undefined)) throw new Error("Closed historical provider identity is unavailable");
-    await this.assertProviderStopped(record);
-    const current = await this.prisma.runtimeSession.findUniqueOrThrow({ where: { id: sessionId } });
-    for (const key of ["status", "cwd", "acpxRecordId", "acpxSessionId", "agentSessionId"] as const) if (current[key] !== session[key]) throw new Error("Closed historical provider identity changed");
-    if (JSON.stringify(await this.readRecord(session.acpxRecordId!)) !== JSON.stringify(record)) throw new Error("Closed historical provider record changed during absence observation");
-    if (await busy()) throw new Error("Closed historical provider still has live or uncertain ownership");
-    await this.assertProviderStopped(record);
   }
 
   async withClosedFamilyReservation<T>(input: ClosedFamilyReservation<T>): Promise<T> {
@@ -1032,50 +1014,33 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     } finally { for (const id of ids) { this.recoveringSessions.delete(id); this.releasingSessions.delete(id); } }
   }
 
-  async releaseIdleTransports(input: { sessionIds: string[]; mode?: "stopped-only"; check: () => Promise<void>; commit: (evidence?: ClosedProviderEvidence[], assertUnchanged?: () => Promise<void>) => Promise<void> }): Promise<void> {
-    const ids = [...new Set(input.sessionIds)].sort();
+  private async releaseIdleTransports(sessionIds: string[]): Promise<void> {
+    const ids = [...new Set(sessionIds)].sort();
     const busy = (id: string) => this.recoveringSessions.has(id) || this.turnChains.has(id) || this.activeTurns.has(id) || Boolean(this.waitingTurns.get(id)?.size);
-    const stoppedOnly = input.mode === "stopped-only";
-    if (!ids.length || ids.some(busy) || stoppedOnly && this.shuttingDown) throw new Error("Provider still has local work in flight");
+    if (ids.some(busy)) throw new Error("Provider still has local work in flight");
     for (const id of ids) { this.recoveringSessions.add(id); this.releasingSessions.add(id); }
     try {
-      await input.check();
-      // Validate the entire family before stopping the first owned transport.
+      // Validate every session before stopping the first transport.
       const owned: Array<{ id: string; record: AcpSessionRecord; running: boolean }> = [];
       for (const id of ids) {
         const session = await this.prisma.runtimeSession.findUniqueOrThrow({ where: { id } });
-        if (!stoppedOnly && !["idle", "closed"].includes(session.status)) throw new Error("Provider session is not idle");
+        if (!["idle", "closed"].includes(session.status)) throw new Error("Provider session is not idle");
         const record = session.acpxRecordId ? await this.readRecord(session.acpxRecordId) : null;
         if (!record) throw new Error("Provider transport identity is unavailable");
         if (record.acpxRecordId !== session.acpxRecordId || record.cwd !== session.cwd || record.acpSessionId !== session.acpxSessionId
           || record.agentSessionId !== (session.agentSessionId ?? undefined)) throw new Error("Provider transport identity changed");
         const held = await this.ownedSession(id), agent = held?.agent, running = Boolean(agent && held?.connection);
-        if (stoppedOnly || !running) await this.assertProviderStopped(record);
+        if (!running) await this.assertProviderStopped(record);
         if (agent && (agent.acpxRecordId !== record.acpxRecordId || agent.acpxSessionId !== record.acpSessionId)) throw new Error("Owned provider handle changed");
         owned.push({ id, record, running });
       }
       for (const entry of owned) {
-        await input.check();
-        assertRequestActive();
-        if (!stoppedOnly && entry.running) await this.host.closeSession({ requestId: randomUUID(), sessionId: entry.id, reason: "Release idle transport for original-task cleanup", keepConversation: true });
+        if (entry.running) await this.host.closeSession({ requestId: randomUUID(), sessionId: entry.id, reason: "Release idle transport", keepConversation: true });
         // close is a transport acknowledgment, not proof that a stale/foreign
         // provider exited. Observe the exact recorded process before proceeding.
-        await this.assertProviderStopped(entry.record, { waitMs: stoppedOnly ? 0 : 5_000 });
+        await this.assertProviderStopped(entry.record, { waitMs: 5_000 });
         await this.host.forgetSession({ requestId: randomUUID(), sessionId: entry.id, what: "everything" });
       }
-      await input.check();
-      assertRequestActive();
-      const evidence = stoppedOnly ? owned.map(({ id, record }): ClosedProviderEvidence => ({ sessionId: id, recordDigest: closedFamilyDigest(record), historyDigest: closedFamilyDigest(record.messages), messages: record.messages,
-        lastPromptAt: record.lastPromptAt ?? null, lastUsedAt: record.lastUsedAt, lastRequestId: record.lastRequestId ?? null, absence: record.pid === undefined ? "recorded-exit" : "recorded-pid-ESRCH" })) : undefined;
-      const assertUnchanged = async () => {
-        assertRequestActive();
-        for (const { id, record } of owned) {
-          if (await this.ownedSession(id) || closedFamilyDigest(await this.readRecord(record.acpxRecordId)) !== closedFamilyDigest(record)) throw new Error("Stopped provider identity changed");
-          await this.assertProviderStopped(record);
-        }
-      };
-      if (stoppedOnly) await assertUnchanged();
-      await input.commit(evidence, stoppedOnly ? assertUnchanged : undefined);
     } finally { for (const id of ids) { this.recoveringSessions.delete(id); this.releasingSessions.delete(id); } }
   }
 
@@ -1098,14 +1063,12 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
   }
 
   /** Makes sure the session's agent is running. */
-  private async handleFor(session: AgentRuntimeSession, executionCwd?: string): Promise<void> {
-    if (this.shuttingDown) throw new CleanupTransportBlockedError("Session runtime is shutting down");
-    if (!executionCwd) await cleanupExecutionDirectory({ prisma: this.prisma, config: this.config, sessionId: session.id });
+  private async handleFor(session: AgentRuntimeSession): Promise<void> {
+    if (this.shuttingDown) throw new SessionUnavailableError("Session runtime is shutting down");
     const launch: ResumeSessionRequest = {
       ...this.launch(session.id),
       agent: session.agent,
       cwd: session.cwd,
-      ...(executionCwd ? { executionCwd } : {}),
       ...(isUnusedLink(session) ? {
         resumeSessionId: session.acpxSessionId!,
         sessionOptions: { env: sessionEnvironment(session.id, this.config, bundledAgentEnvironment(session.agent, this.config)) },
@@ -1200,15 +1163,6 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
       event = { ...event, output: output.length > 8000 ? `…${output.slice(-8000)}` : output };
     }
     const saved = await appendRuntimeLifecycleEvent(this.prisma, event);
-    if (event.phase === "started" && this.config.compute?.enabled) {
-      // appendRuntimeLifecycleEvent follows promptStarted, not queueing or
-      // provider process creation. Recovery uses this exact persisted time.
-      await (await import("../../services/tasks/compute-admission.ts")).confirmComputeDelivery({
-        prisma: this.prisma, machineId: this.config.machine, policy: this.config.compute,
-        config: this.config, runtime: this,
-        sessionId: event.sessionId, requestId: event.requestId,
-      }).catch(() => console.error("Compute offer delivery requires reconciliation"));
-    }
     await recordSourceLifecycle(this.prisma, saved);
     await this.emit(saved);
   }

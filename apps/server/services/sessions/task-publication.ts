@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Prisma, PrismaClient, RuntimeIssueUpdate } from "../../../../generated/prisma/client.ts";
-import { CapabilityOutcome, ReportableCapability, capabilityFailureCode, capabilityOutcomeConsumer } from "../tasks/tooling-capability-outcome.ts";
 
 const Id = z.string().trim().min(1).max(512);
+// Saved receipts can name a "capability" or "operation", which earlier versions tracked.
+// They still parse, but nothing new can be published about them.
 const FailureSubject = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("capability"), id: ReportableCapability }).strict(),
+  z.object({ kind: z.literal("capability"), id: Id }).strict(),
   z.object({ kind: z.literal("instruction"), id: Id }).strict(),
   z.object({ kind: z.literal("operation"), id: Id }).strict(),
   z.object({ kind: z.literal("question"), id: Id }).strict(),
@@ -27,6 +28,7 @@ export const TaskPublication = z.discriminatedUnion("category", [
 export type TaskPublication = z.infer<typeof TaskPublication>;
 export type PublicationOwner = { sessionId: string; taskId: string | null; repositoryId: string; machineId: string; connectionId: string; issueId: string };
 type Subject = TaskPublication["subject"];
+const untracked = (subject: Subject) => subject.kind === "capability" || subject.kind === "operation";
 type Fact = { status: "blocked" | "pending" | "resolved"; code?: string; version?: string; witness: Record<string, unknown> };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value, (_key, child) => child && typeof child === "object" && !Array.isArray(child) ? Object.fromEntries(Object.entries(child).sort(([a], [b]) => a.localeCompare(b))) : child)).digest("hex");
 const json = (value: string | null) => { try { return JSON.parse(value ?? "null"); } catch { throw new Error("Publication subject has unreadable durable evidence"); } };
@@ -57,39 +59,13 @@ export async function readPublicationFact(tx: Prisma.TransactionClient, owner: P
   const task = owner.taskId ? await tx.remoteTask.findUnique({ where: { id: owner.taskId } }) : null;
   if (owner.taskId && (!task || task.primarySessionId !== primary.id || task.repositoryId !== primary.repositoryId || task.machineId !== primary.machineId || task.worktreePath !== primary.cwd || task.phase === "closed"))
     throw new Error("Task publication ownership changed");
-  if (subject.kind === "capability") {
-    if (!task) throw new Error("Capability publication requires its original task");
-    const cursor = await tx.runtimeEventCursor.findUnique({ where: { runtimeSessionId_consumer: {
-      runtimeSessionId: primary.id, consumer: capabilityOutcomeConsumer(task.id, subject.id),
-    } } });
-    const value = CapabilityOutcome.parse(json(cursor?.sourceCursor ?? null));
-    if (value.taskId !== task.id || value.sessionId !== primary.id || value.capability !== subject.id
-      || value.worktreePath !== task.worktreePath || value.taskToolingRevision !== task.toolingRevision
-      || value.connectionId !== task.connectionId || value.issueIdentifier !== task.issueIdentifier)
-      throw new Error("Capability publication ownership changed");
-    return { status: value.state, ...(value.state === "blocked" ? { code: capabilityFailureCode } : {}),
-      witness: { kind: subject.kind, id: subject.id, generation: Number(cursor!.generation), lastResolvedGeneration: value.lastResolvedGeneration, capabilityRevision: value.capabilityRevision, state: value.state } };
-  }
+  if (untracked(subject)) throw new Error(`Publishing about a ${subject.kind} is no longer supported`);
   if (subject.kind === "instruction") {
     const row = await tx.runtimeInstruction.findUnique({ where: { id: subject.id } });
     if (!row) throw new Error("Publication instruction is missing"); await assertFamily(tx, owner, row.sessionId);
     const blocked = ["unknown", "failed"].includes(row.state), resolved = ["completed", "cancelled"].includes(row.state);
     return { status: blocked ? "blocked" : resolved ? "resolved" : "pending", ...(blocked ? { code: `instruction-${row.state}` } : {}),
       ...(row.state === "completed" ? { version: "completed" } : {}), witness: { kind: subject.kind, id: row.id, state: row.state } };
-  }
-  if (subject.kind === "operation") {
-    const row = await tx.toolingOperation.findUnique({ where: { id: subject.id } });
-    if (!row || !task || row.taskId !== task.id || row.sessionId !== primary.id || row.repositoryId !== task.repositoryId) throw new Error("Publication operation belongs to another task");
-    const witness = { kind: subject.kind, id: row.id, state: row.status };
-    if (row.status === "completed") return { status: "resolved", version: "completed", witness };
-    const event = await tx.runtimeMetadataEvent.findFirst({ where: { runtimeSessionId: primary.id, source: `tooling-operation:${task.id}`, action: "tooling-operation-association", key: `outcome:${row.id}` }, orderBy: { sequence: "desc" } });
-    const value = event ? z.object({ operationId: z.literal(row.id), inputDigest: z.literal(row.inputDigest), state: z.enum(["intent", "unknown", "refused", "acknowledged", "reconciled"]), attemptId: Id }).passthrough().parse(json(event.value)) : null;
-    if (value && ["unknown", "refused"].includes(value.state)) {
-      const diagnostic = await tx.runtimeMetadataEvent.findFirst({ where: { runtimeSessionId: primary.id, source: `compute:${task.id}`, action: "compute-configuration-failure", key: value.attemptId }, orderBy: { sequence: "desc" } });
-      const detail = diagnostic ? z.object({ operationId: z.literal(row.id), attemptId: z.literal(value.attemptId), code: Code }).passthrough().parse(json(diagnostic.value)) : null;
-      return { status: "blocked", code: detail?.code ?? `operation-${value.state}`, witness: { ...witness, event: event!.sequence, attemptId: value.attemptId } };
-    }
-    return { status: row.status === "unknown" ? "blocked" : "pending", ...(row.status === "unknown" ? { code: "operation-unknown" } : {}), witness };
   }
   if (subject.kind === "question") {
     const row = await tx.runtimeQuestion.findUnique({ where: { id: subject.id } });
@@ -171,11 +147,10 @@ async function observeEpisode(tx: Prisma.TransactionClient, owner: PublicationOw
   let changed = false;
   // Lifecycle projection may catch up after several turns. A recorded resolved
   // turn between two failures is still an observed boundary, even after restart.
-  const interveningResolution = subject.kind === "execution" && Number(fact.witness.lastResolvedSequence) > Number(episode?.entry.sequence)
-    || subject.kind === "capability" && Number(fact.witness.lastResolvedGeneration) > Number(episode?.entry.generation);
+  const interveningResolution = subject.kind === "execution" && Number(fact.witness.lastResolvedSequence) > Number(episode?.entry.sequence);
   if (episode?.state === "blocked" && fact.status === "blocked" && interveningResolution) {
     episode = { ...episode, state: "resolved" };
-    await tx.runtimeMetadataEvent.create({ data: { runtimeSessionId: owner.sessionId, source: "task-publication:v1", action: "task-publication-episode", key: cursor.id, value: JSON.stringify({ ...episode, observed: subject.kind === "capability" ? { generation: fact.witness.lastResolvedGeneration } : { sequence: fact.witness.lastResolvedSequence } }) } });
+    await tx.runtimeMetadataEvent.create({ data: { runtimeSessionId: owner.sessionId, source: "task-publication:v1", action: "task-publication-episode", key: cursor.id, value: JSON.stringify({ ...episode, observed: { sequence: fact.witness.lastResolvedSequence } }) } });
   }
   if (fact.status === "blocked" && (!episode || episode.state === "resolved" || episode.code !== fact.code)) {
     const occurrence = Number(cursor.generation) + 1;
@@ -203,6 +178,7 @@ export async function observePublicationRecoveries(prisma: PrismaClient, owner: 
     for (const stale of cursors) {
       if (!stale.sourceCursor) continue;
       const saved = Episode.parse(json(stale.sourceCursor));
+      if (untracked(saved.subject)) continue;
       if (saved.connectionId !== owner.connectionId || saved.issueId !== owner.issueId) continue;
       const cursor = await tx.runtimeEventCursor.update({ where: { id: stale.id }, data: { generation: { increment: 0 } } });
       let fact: Fact;
@@ -290,19 +266,15 @@ export async function canonicalPublicationReceipt(prisma: PrismaClient | Prisma.
 export async function taskPublicationContext(prisma: PrismaClient, task: { id: string; primarySessionId: string | null; repositoryId: string; machineId: string }) {
   if (!task.primarySessionId) return { publicationSubjects: [], publicationEpisodes: [] };
   const sessionId = task.primarySessionId;
-  const [instructions, operations, events, evidence, cursors, capabilities] = await Promise.all([
+  const [instructions, events, evidence, cursors] = await Promise.all([
     prisma.runtimeInstruction.findMany({ where: { sessionId, state: { in: ["unknown", "failed", "completed"] } }, orderBy: { updatedAt: "desc" }, take: 50 }),
-    prisma.toolingOperation.findMany({ where: { taskId: task.id, sessionId }, orderBy: { createdAt: "desc" }, take: 50 }),
     prisma.runtimeMetadataEvent.findMany({ where: { runtimeSessionId: sessionId, source: `owner:${task.id}`, action: { in: ["completion-contract", "completion-verification", "completion-owner-approval"] } }, orderBy: { sequence: "desc" }, take: 50 }),
     prisma.remoteTaskResource.findMany({ where: { taskId: task.id, kind: "evidence", state: { not: "released" } }, take: 50 }),
     prisma.runtimeEventCursor.findMany({ where: { runtimeSessionId: sessionId, consumer: { startsWith: "task-publication:v1:" }, sourceCursor: { not: null } }, orderBy: { id: "desc" }, take: 100 }),
-    prisma.runtimeEventCursor.findMany({ where: { runtimeSessionId: sessionId, consumer: { startsWith: `tooling-capability-resolution:v1:${task.id}:` }, sourceCursor: { not: null } }, take: 4 }),
   ]);
   const owner = { sessionId, taskId: task.id, repositoryId: task.repositoryId, machineId: task.machineId, connectionId: "", issueId: "" };
   const subjects: Subject[] = [
-    ...capabilities.flatMap(row => { const parsed = CapabilityOutcome.safeParse(json(row.sourceCursor)); return parsed.success ? [{ kind: "capability" as const, id: parsed.data.capability }] : []; }),
     ...instructions.map(row => ({ kind: "instruction" as const, id: row.id })),
-    ...operations.map(row => ({ kind: "operation" as const, id: row.id })),
     ...events.map(row => ({ kind: "task-event" as const, id: String(row.sequence) })),
     ...evidence.map(row => ({ kind: "evidence" as const, id: row.id })),
     { kind: "execution", id: sessionId },

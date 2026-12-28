@@ -55,10 +55,3 @@ export async function savedWorkMap(prisma: Store, task: RemoteTask) {
   if (JSON.stringify(saved.identity) !== JSON.stringify(workMapIdentity(task))) throw new Error("Work map belongs to a changed original task identity");
   return { revision: event.sequence, saved };
 }
-
-/** An explicit shared-use hold only. No map or an unmapped legacy issue adds
- * no prerequisite. Child state/counts never imply an environment consumer. */
-export async function assertNoRemainingConsumers(prisma: Store, task: RemoteTask) {
-  const map = await savedWorkMap(prisma, task);
-  if (map?.saved.input.remainingConsumers.length) throw new Error("The task environment still has explicitly recorded work consumers; reconcile its work map before cleanup");
-}

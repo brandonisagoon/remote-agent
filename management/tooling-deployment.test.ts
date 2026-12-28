@@ -7,8 +7,6 @@ import { createClient } from "@libsql/client";
 import { assertToolingServerCompatibility, assertToolingSnapshotRestoreSafe, readToolingDeploymentState } from "./tooling-deployment.ts";
 import { toolingSelectionCheck } from "./checks.ts";
 import type { ServerConfig } from "../lib/config.ts";
-import { SERVER_DATA_CONTRACTS } from "../lib/server-data-contracts.ts";
-import { SERVER_TOOLING_PROTOCOL } from "../apps/server/services/tasks/tooling.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -52,14 +50,14 @@ test("unfinished operations keep their protocol requirement even without an acti
   } finally { f.client.close(); }
 });
 
-test("doctor reports differing config refs without changing the durable selection", async () => {
+test("doctor reports an activated release this version does not use, without changing it", async () => {
   const f = await fixture();
   try {
     await f.client.execute("INSERT INTO ToolingSelection VALUES ('repo', 3, 'a')");
-    const config = { databaseUrl: f.databaseUrl, repositories: { repo: { tooling: { revision: "b".repeat(40) } } } } as unknown as ServerConfig;
+    const config = { databaseUrl: f.databaseUrl, } as unknown as ServerConfig;
     const result = await toolingSelectionCheck(config);
-    expect(result.status).toBe("warn");
-    expect(result.detail).toContain("active generation 3");
+    expect(result.status).toBe("fail");
+    expect(result.detail).toContain("repo: generation 3");
     expect((await readToolingDeploymentState(f.databaseUrl)).selections[0]?.revision).toBe("a".repeat(40));
   } finally { f.client.close(); }
 });
@@ -113,10 +111,21 @@ test("compatibility reads close their WAL connection before the stopped-database
   expect(existsSync(snapshot)).toBeTrue();
 });
 
-test("committed deployment protocol describes the server's implemented range", () => {
-  const marker = JSON.parse(readFileSync(new URL("../lib/tooling-server-protocol.json", import.meta.url), "utf8"));
-  expect(marker.operationProtocol).toEqual(SERVER_TOOLING_PROTOCOL);
-  expect(marker.serverContracts).toEqual(SERVER_DATA_CONTRACTS);
+test("this version's marker refuses databases with activated tooling releases, and accepts ordinary reports", async () => {
+  const f = await fixture();
+  try {
+    const marker = readFileSync(new URL("../lib/tooling-server-protocol.json", import.meta.url), "utf8");
+    const dependencies = { read: readToolingDeploymentState, run: async () => marker };
+    const check = () => assertToolingServerCompatibility({ databaseUrl: f.databaseUrl, repository: f.root, revision: f.current }, dependencies);
+    await f.client.execute("CREATE TABLE RuntimeIssueUpdate (input TEXT, published INTEGER)");
+    await f.client.execute({ sql: "INSERT INTO RuntimeIssueUpdate VALUES (?, 1)", args: [JSON.stringify({ publication: { category: "blocker", subject: { kind: "instruction", id: "work" }, code: "instruction-unknown" } })] });
+    await check();
+    await f.client.execute("INSERT INTO ToolingOperation VALUES ('uncertain', 3, 'unknown')");
+    await expect(check()).rejects.toThrow("tooling operation protocol");
+    await f.client.execute("DELETE FROM ToolingOperation");
+    await f.client.execute("INSERT INTO ToolingSelection VALUES ('repo', 1, 'a')");
+    await expect(check()).rejects.toThrow("tooling operation protocol");
+  } finally { f.client.close(); }
 });
 
 function compatibleReader(f: { root: string }, contracts: string[]) {

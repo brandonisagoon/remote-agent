@@ -52,7 +52,7 @@ original parent relations, and the immutable receipt commit atomically with
 instruction dispositions. Failure rolls everything back. The receipt retains
 original task/session/relationship bindings, instruction hashes, provider
 record/history digests and each operator decision. It grants no authority to
-stop resources, remove worktrees, adopt PIDs, or release compute.
+stop resources, remove worktrees or adopt PIDs.
 
 Source verification and disposable tests do not authorize a live reconciliation.
 Before any live use, review the exact source, run release gates, deploy that

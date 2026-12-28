@@ -1,9 +1,9 @@
+import { lstat } from "node:fs/promises";
 import { z } from "zod";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import { getRepositoryConfig, type ServerConfig } from "../../../../lib/config.ts";
 import { completionObservation } from "./completion-observation.ts";
 import type { LinearIssueWebhook } from "../../integrations/linear/webhook-types/issue.ts";
-import { confirmedFinalizationDelivery, worktreeIsMissing, type CompletionDelivery } from "./finalization-receipts.ts";
 
 const Text = z.string().trim().min(1).max(4000);
 export const CompletionContractInput = z.object({
@@ -21,6 +21,18 @@ export const CompletionContractInput = z.object({
 });
 export const CompletionVerificationInput = z.object({ requestKey: z.string().min(1).max(200), passed: z.boolean(), evidence: z.array(Text).min(1).max(20) }).strict();
 type Contract = z.infer<typeof CompletionContractInput>;
+/** What a completion check observed. Work maps read it back from the journal. */
+export const CompletionDelivery = z.object({ boundary: z.string(), receipts: z.object({
+  contractRevision: z.number().int(), snapshot: z.object({ head: z.string(), branch: z.string(), clean: z.boolean(), fingerprint: z.string() }),
+  implementation: z.object({ source: z.string(), phase: z.string() }),
+  verification: z.object({ source: z.string(), matched: z.boolean(), evidence: z.array(z.string()) }),
+  commit: z.object({ observed: z.boolean(), sha: z.string(), clean: z.boolean() }),
+  push: z.object({ observed: z.boolean(), matchesHead: z.boolean() }),
+  pullRequest: z.object({ observed: z.boolean(), matchesHead: z.boolean(), url: z.string().nullable() }),
+  review: z.object({ observed: z.boolean(), approved: z.boolean() }),
+  merge: z.object({ observed: z.boolean(), merged: z.boolean(), sha: z.string().nullable() }),
+}) });
+export type CompletionDelivery = z.infer<typeof CompletionDelivery>;
 type Context = { prisma: PrismaClient; config: ServerConfig; taskId: string };
 const CONTRACT = "completion-contract";
 const VERIFICATION = "completion-verification";
@@ -45,6 +57,11 @@ async function ownedTask({ prisma, config, taskId }: Context) {
   const session = task.primarySessionId && await prisma.runtimeSession.findUnique({ where: { id: task.primarySessionId } });
   if (!session || !task.worktreePath || session.cwd !== task.worktreePath || session.repositoryId !== task.repositoryId || session.machineId !== task.machineId || task.machineId !== config.machine) throw new Error("Completion requires the task's original primary, worktree, repository and machine");
   return { task, session };
+}
+
+async function worktreeIsMissing(worktree: string) {
+  try { await lstat(worktree); return false; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return true; throw error; }
 }
 
 async function contractFor(prisma: PrismaClient, taskId: string, sessionId: string) {
@@ -129,7 +146,7 @@ export async function assertCompletionAllowed(input: { prisma: PrismaClient; con
   if ((task.ownerPaused || task.phase === "closed") || owned.session.status === "closed") throw new Error("Task completion is closed");
   const contract = await contractFor(input.prisma, task.id, input.sessionId);
   if (!contract || contract.value.boundary === "revoked") throw new Error("Completion boundary is unknown or revoked; an explicit owner decision is required");
-  if (await worktreeIsMissing(task.worktreePath!)) return confirmedFinalizationDelivery({ ...input, taskId: task.id, contractRevision: contract.revision });
+  if (await worktreeIsMissing(task.worktreePath!)) throw new Error("The task's worktree is missing, so its completion can't be verified");
   const { value: boundary } = contract;
   const snapshot = await observer.snapshot(task.worktreePath!);
   if (snapshot.branch !== task.branchName) throw new Error("Worktree branch changed; completion evidence belongs to another branch");

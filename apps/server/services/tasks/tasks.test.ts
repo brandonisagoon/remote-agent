@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
@@ -10,7 +10,7 @@ import { beginTask } from "./store.ts";
 import { provisionTaskWorktree } from "./provision.ts";
 import { readToolingSource } from "../../../../lib/tooling-source.ts";
 import { prepareTaskPrompt } from "./preparation.ts";
-import { prepareTooling } from "./tooling.ts";
+import { acquirePreparationLock, prepareTooling } from "./tooling.ts";
 
 let db: TestDatabase;
 let directory: string;
@@ -48,6 +48,20 @@ test("task survives client disposal, keeps its tooling revision, and retries the
   expect(readFileSync(path.join(worktree, "unfinished.txt"), "utf8")).toBe("retain me");
   expect(git(repo.root, "status", "--porcelain")).toBe("");
   await expect(beginTask(db.prisma, { ...input, branchName: "codex/another" })).rejects.toThrow("different launch");
+});
+
+test("preparation locks are recovered only from provably exited owners", () => {
+  const destination = path.join(directory, "install", "tooling", "product", "x");
+  mkdirSync(path.dirname(destination), { recursive: true });
+  mkdirSync(`${destination}.lock`);
+  expect(() => acquirePreparationLock(destination)).toThrow("live or unproven");
+  writeFileSync(path.join(`${destination}.lock`, "owner.json"), JSON.stringify({ version: 1, pid: 999_999, attempt: crypto.randomUUID(), startedAt: "then" }));
+  expect(() => acquirePreparationLock(destination, () => true)).toThrow("live or unproven");
+  const release = acquirePreparationLock(destination, () => false);
+  expect(readdirSync(path.dirname(destination)).some(name => name.startsWith("x.lock-abandoned-"))).toBeTrue();
+  expect(() => acquirePreparationLock(destination)).toThrow("live or unproven");
+  release();
+  expect(existsSync(`${destination}.lock`)).toBeFalse();
 });
 
 test("tooling policy is read from a commit, not dirty source changes", () => {

@@ -341,67 +341,16 @@ test("a retried continuation keeps the provider and model its prompt was compose
   expect(await db.prisma.runtimeSession.findUniqueOrThrow({ where: { id: f.session.id } })).toMatchObject({ agentCommand: "codex" });
 });
 
-test("a new plan continuation adopts the selected release and retries its recorded preparation without repinning", async () => {
+test.each(["preparing", "preparation-failed"])("a %s prompt composed from an activated release is composed again from the task's own pin", async (state) => {
   const f = await fixture();
-  await db.prisma.toolingRelease.create({ data: { id: "selected", repositoryId: f.input.context.config.repository.id,
-    revision: "b".repeat(40), tree: "c".repeat(40), policyBlob: "d".repeat(40), checkout: "/prepared/release-b",
-    manifest: { contract: "remote-agent.tooling-release/v1", serverProtocol: { min: 1, max: 1 }, stateFormats: {} }, lockfileDigest: "fixture", bunVersion: "fixture" } });
-  await db.prisma.toolingSelection.create({ data: { repositoryId: f.input.context.config.repository.id, releaseId: "selected", generation: 4, activatedAt: new Date() } });
-  const originalSwitch = f.runtime.switchAgent;
-  const verified: string[] = [];
-  const selectedInput = { ...f.input, verifyRelease: async (_store: unknown, release: { id: string }) => { verified.push(release.id); } }; // Synthetic checkout; integrity refusal is tested separately.
-  f.runtime.switchAgent = async () => { throw new Error("Synthetic preparation interruption"); };
-  expect((await continuePlanningSession(selectedInput))?.status).toBe("failed");
-  expect(f.compositions[0]?.[4]).toBe("/prepared/release-b");
-  const evidence = await db.prisma.runtimeMetadataEvent.findFirstOrThrow({ where: { action: "workflow-continuation" } });
-  expect(JSON.parse(evidence.value!).tooling).toEqual({ releaseId: "selected", generation: 4, revision: "b".repeat(40) });
-  await db.prisma.toolingRelease.create({ data: { id: "newly-selected", repositoryId: f.input.context.config.repository.id,
-    revision: "e".repeat(40), tree: "f".repeat(40), policyBlob: "d".repeat(40), checkout: "/prepared/release-c",
-    manifest: { contract: "remote-agent.tooling-release/v1", serverProtocol: { min: 1, max: 1 }, stateFormats: {} }, lockfileDigest: "fixture", bunVersion: "fixture" } });
-  await db.prisma.toolingSelection.update({ where: { repositoryId: f.input.context.config.repository.id }, data: { generation: 5, releaseId: "newly-selected" } });
-  f.runtime.switchAgent = originalSwitch;
-  expect((await continuePlanningSession(selectedInput))?.status).toBe("delivered");
+  const instructionId = `workflow:${f.session.id}:plan:implement`;
+  await db.prisma.runtimeInstruction.create({ data: { id: instructionId, sessionId: f.session.id, text: "Prompt with paths in the release checkout", state } });
+  await db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, action: "workflow-continuation", key: instructionId,
+    value: JSON.stringify({ provider: "codex", model: null, tooling: { releaseId: "release", revision: "b".repeat(40), generation: 1 } }), source: "test" } });
+  expect((await continuePlanningSession(f.input))?.status).toBe("delivered");
   await f.settle();
   expect(f.compositions).toHaveLength(1);
-  expect(verified).toEqual(["selected", "selected"]);
-  const retained = await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.originalTask.id } });
-  expect(retained.toolingRevision).toBe(f.originalTask.toolingRevision);
-  expect(retained.pinnedToolingRoot).toBe(f.originalTask.pinnedToolingRoot);
-});
-
-test.each(["preparing", "preparation-failed"])("a %s continuation diagnoses a damaged retained release and releases unrelated inbox delivery", async (state) => {
-  const f = await fixture();
-  const repositoryId = f.input.context.config.repository.id;
-  const release = await db.prisma.toolingRelease.create({ data: { id: "retained-preparation", repositoryId,
-    revision: "b".repeat(40), tree: "c".repeat(40), policyBlob: "d".repeat(40), checkout: "/missing/dra27-retained-fixture",
-    manifest: { contract: "remote-agent.tooling-release/v1", serverProtocol: { min: 1, max: 1 }, stateFormats: {} }, lockfileDigest: "fixture", bunVersion: "fixture" } });
-  const instructionId = `workflow:${f.session.id}:plan:implement`;
-  await db.prisma.runtimeInstruction.create({ data: { id: instructionId, sessionId: f.session.id, text: "Retained prompt", state } });
-  await queueInstruction(db.prisma, { sessionId: f.session.id, requestId: "after-damaged-preparation", text: "Owner follow-up" });
-  await db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, action: "workflow-continuation", key: instructionId,
-    value: JSON.stringify({ provider: "codex", model: null, tooling: { releaseId: release.id, revision: release.revision, generation: 1 } }), source: "test" } });
-  const result = await continuePlanningSession(f.input);
-  expect(result?.status).toBe("failed");
-  expect(result?.detail).toContain(release.checkout);
-  expect(f.calls).toHaveLength(0);
-  expect(f.compositions).toHaveLength(0);
-  expect(f.runtime.sentMessages).toHaveLength(0);
-  expect(await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: instructionId } })).toMatchObject({ state: "preparation-failed", text: "Retained prompt" });
-  if (state === "preparing") expect((await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: instructionId } })).detail).toContain(release.checkout);
-  await deliverInstructions(db.prisma, f.runtime, f.input.context.config);
-  await f.settle();
-  expect(f.runtime.sentMessages.map(message => message.text)).toEqual(["Owner follow-up"]);
-});
-
-
-test("a missing selected checkout is refused before plan composition or provider changes", async () => {
-  const f = await fixture();
-  await db.prisma.toolingRelease.create({ data: { id: "unavailable", repositoryId: f.input.context.config.repository.id,
-    revision: "b".repeat(40), tree: "c".repeat(40), policyBlob: "d".repeat(40), checkout: "/missing/dra27-fixture",
-    manifest: { contract: "remote-agent.tooling-release/v1", serverProtocol: { min: 1, max: 1 }, stateFormats: {} }, lockfileDigest: "fixture", bunVersion: "fixture" } });
-  await db.prisma.toolingSelection.create({ data: { repositoryId: f.input.context.config.repository.id, releaseId: "unavailable", generation: 1, activatedAt: new Date() } });
-  expect((await continuePlanningSession(f.input))?.status).toBe("failed");
-  expect(f.compositions).toHaveLength(0);
-  expect(f.calls).toHaveLength(0);
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
+  expect(f.compositions[0]?.[4]).toBe(f.originalTask.pinnedToolingRoot);
+  expect(f.runtime.sentMessages).toHaveLength(1);
+  expect(f.runtime.sentMessages[0]!.text).not.toContain("release checkout");
 });
