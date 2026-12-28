@@ -1,10 +1,10 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createClient } from "@libsql/client";
 import { PrismaLibSql } from "@prisma/adapter-libsql";
 
 import { PrismaClient } from "../../generated/prisma/client.ts";
@@ -99,12 +99,13 @@ test("outside queries wait for rollback and connection pragmas survive subsequen
   expect(await prisma.$queryRawUnsafe<{ timeout: number }[]>("PRAGMA busy_timeout")).toEqual([{ timeout: 5000 }]);
 });
 
+// The other process is a second connection of the same library, because SQLite's locks don't work between two libraries in one process.
 test("another process can't write between a transaction's read and its write", async () => {
-  const other = new Database(databaseFile);
+  const other = createClient({ url: `file:${databaseFile}` });
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRawUnsafe("SELECT * FROM Probe");
-      expect(() => other.exec("INSERT INTO Probe (value) VALUES ('other')")).toThrow("locked");
+      await expect(other.execute("INSERT INTO Probe (value) VALUES ('other')")).rejects.toThrow("locked");
       await tx.$executeRawUnsafe("INSERT INTO Probe (value) VALUES ('mine')");
     });
   } finally { other.close(); }
@@ -117,18 +118,19 @@ test("a transaction that never got the lock doesn't break later ones", async () 
     await tx.$queryRawUnsafe("SELECT * FROM Probe");
     await tx.$executeRawUnsafe("INSERT INTO Probe (value) VALUES (?)", value);
   });
-  const other = new Database(databaseFile);
+  const other = createClient({ url: `file:${databaseFile}` });
   try {
-    other.exec("BEGIN IMMEDIATE; INSERT INTO Probe (value) VALUES ('other')");
+    await other.execute("BEGIN IMMEDIATE");
+    await other.execute("INSERT INTO Probe (value) VALUES ('other')");
     await expect(write("too early")).rejects.toThrow();
-    other.exec("COMMIT");
+    await other.execute("COMMIT");
     await write("first");
-    other.exec("INSERT INTO Probe (value) VALUES ('other again')");
+    await other.execute("INSERT INTO Probe (value) VALUES ('other again')");
     await write("second");
     // The same for a write outside a transaction.
-    other.exec("BEGIN IMMEDIATE");
+    await other.execute("BEGIN IMMEDIATE");
     await expect((async () => prisma.$executeRawUnsafe("INSERT INTO Probe (value) VALUES ('too early')"))()).rejects.toThrow();
-    other.exec("COMMIT");
+    await other.execute("COMMIT");
     await write("third");
   } finally { other.close(); }
   expect((await prisma.$queryRawUnsafe<{ value: string }[]>("SELECT value FROM Probe ORDER BY id")).map(({ value }) => value)).toEqual(["other", "first", "other again", "second", "third"]);

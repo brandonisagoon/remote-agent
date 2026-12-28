@@ -414,6 +414,8 @@ test("two actual database clients can commit only one idle dispatch claim", asyn
   const database = (await db.prisma.$queryRawUnsafe<{ name: string; file: string }[]>("PRAGMA database_list")).find(row => row.name === "main")!;
   await applyPragmas(db.prisma);
   const second = createPrismaClient(`file:${database.file}`); await applyPragmas(second);
+  // Waiting for the lock blocks this whole process, so the client that has it couldn't finish.
+  for (const client of [db.prisma, second]) await client.$executeRawUnsafe("PRAGMA busy_timeout = 0");
   let calls = 0, collectors = 0, releaseCollectors!: () => void;
   const collected = new Promise<void>(resolve => { releaseCollectors = resolve; });
   const collect: typeof collectComputeEvidence = async input => {
