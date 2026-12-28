@@ -7,11 +7,13 @@ import { WrongAccount } from "@/components/wrong-account";
 import { useIssue, useOpenApp, useStartIssue } from "@/hooks/api/issues";
 import { useOpenIssueApp } from "@/hooks/use-open-issue-app";
 import { errorMessage, hasStatus } from "@/lib/api/error-message";
-import { cn } from "@/lib/utils";
 import { isHandheld } from "@/lib/handheld";
+import { truncateMiddle } from "@/lib/truncate-middle";
+import { cn } from "@/lib/utils";
 
 type Row = { name: string; icon: ReactNode; onSelect: () => void; note?: ReactNode; keywords?: string[]; busy?: string | false };
 
+const MAX_WORKTREE = 24;
 const BACKGROUND_TASK = "Start Background Task";
 const goTo = (url: string) => () => window.location.assign(url);
 
@@ -21,7 +23,7 @@ function Place({ repository, worktree, hasThread }: { repository: string; worktr
   return (
     <span className={cn("flex min-w-0 items-center gap-1.5", !worktree && "opacity-60")}>
       <Icon role="img" aria-label={hasThread ? "Existing Thread" : "Worktree"} className="size-3.5" />
-      <span className="truncate" title={worktree ?? undefined}>{repository} / {worktree ?? "New Worktree"}</span>
+      <span className="truncate" title={worktree ?? undefined}>{repository} / {worktree ? truncateMiddle(worktree, MAX_WORKTREE) : "create worktree"}</span>
     </span>
   );
 }
