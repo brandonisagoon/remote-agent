@@ -4,8 +4,7 @@ import type { IssueWorkGraph } from "../../integrations/linear/session-store/sou
 import { getIssueWorkGraph } from "../../integrations/linear/session-store/source-issue/work-graph.ts";
 import { linkedSourceIssue } from "./questions.ts";
 import { WORK_MAP, WorkMapInput, SavedWorkMap, savedWorkMap, workMapIdentity } from "../tasks/work-map-state.ts";
-import { ExternalBinding, externalDigest } from "../tasks/external-delivery-schema.ts";
-import { CompletionDelivery } from "../tasks/finalization-receipts.ts";
+import { CompletionDelivery } from "../tasks/completion.ts";
 
 export { WorkMapInput } from "../tasks/work-map-state.ts";
 type Context = { prisma: PrismaClient; config: ServerConfig; sessionId: string };
@@ -64,29 +63,13 @@ export async function workMapProjection(input: Context, graph: IssueWorkGraph) {
   const staleIssueIds = map.units.filter(u => !currentIds.has(u.issueId)).map(u => u.issueId);
   if (stored.saved.sourceIssueId !== graph.id) throw new Error("Work map source issue changed");
   const where = { runtimeSessionId: input.sessionId, source: `owner:${task.id}` };
-  const [bindingEvent, contract, revoked, events] = await Promise.all([
-    input.prisma.runtimeMetadataEvent.findFirst({ where: { ...where, action: "external-delivery-binding" }, orderBy: { sequence: "desc" } }),
+  const [contract, events] = await Promise.all([
     input.prisma.runtimeMetadataEvent.findFirst({ where: { ...where, action: "completion-contract" }, orderBy: { sequence: "desc" } }),
-    input.prisma.runtimeMetadataEvent.findFirst({ where: { ...where, action: "delivered-retirement-revoked" }, orderBy: { sequence: "desc" } }),
     input.prisma.runtimeMetadataEvent.findMany({ where: { runtimeSessionId: input.sessionId, source: `observer:${task.id}`, action: "completion-observation" }, orderBy: { sequence: "desc" }, take: 100 }),
   ]);
-  const parsed = bindingEvent && ExternalBinding.safeParse(JSON.parse(bindingEvent.value ?? "null"));
-  const candidate = parsed && parsed.success ? parsed.data : null;
-  const identity = candidate?.identity;
   const contractValue = JSON.parse(contract?.value ?? "null");
-  const binding = candidate && identity?.taskId === task.id && identity.sessionId === input.sessionId && identity.repositoryId === task.repositoryId
-    && identity.machineId === task.machineId && identity.connectionId === task.connectionId && identity.issueIdentifier === task.issueIdentifier
-    && identity.taskWorktree === task.worktreePath && identity.branch === task.branchName && identity.baseCommit === task.baseCommit
-    && identity.toolingRoot === task.toolingRoot && identity.toolingRevision === task.toolingRevision && identity.pinnedToolingRoot === task.pinnedToolingRoot
-    && candidate.acceptance.issueId === graph.id && externalDigest(candidate.input) === candidate.manifestDigest
-    && (!revoked || revoked.sequence < bindingEvent!.sequence) && (candidate.version === 2 || candidate.contractRevision === contract?.sequence && contractValue?.boundary === "merge") ? candidate : null;
   const deliveries = map.deliveries.map(delivery => {
     const ref = delivery.pullRequest;
-    const accepted = ref && binding?.deliveries.find(d => {
-      const scope = binding.input.deliveries.find(value => value.id === d.id);
-      return d.repository === ref.repository && d.pullRequest === ref.number && d.reviewedHead === ref.head
-        && (!delivery.proposed || scope?.branch === delivery.proposed.branch && scope?.baseBranch === delivery.proposed.baseBranch);
-    });
     const latestSingle = events.find(e => CompletionDelivery.shape.receipts.safeParse(JSON.parse(e.value ?? "null")).data?.contractRevision === contract?.sequence);
     const latestReceipt = latestSingle && CompletionDelivery.shape.receipts.parse(JSON.parse(latestSingle.value!));
     const singleEvent = ref && latestReceipt && contractValue?.boundary !== "revoked" && latestReceipt.snapshot.head === ref.head
@@ -94,13 +77,13 @@ export async function workMapProjection(input: Context, graph: IssueWorkGraph) {
       && (!delivery.proposed || latestReceipt.snapshot.branch === delivery.proposed.branch && contractValue?.baseBranch === delivery.proposed.baseBranch && contractValue?.repository === delivery.proposed.repository)
       && latestReceipt.pullRequest.observed && latestReceipt.pullRequest.matchesHead && latestReceipt.pullRequest.url?.toLowerCase() === `https://github.com/${ref.repository}/pull/${ref.number}` ? latestSingle : null;
     const single = singleEvent ? CompletionDelivery.shape.receipts.parse(JSON.parse(singleEvent.value!)) : null;
-    const facts = { pullRequest: Boolean(accepted || single), review: accepted ? null : single?.review.approved ?? null,
-      merge: Boolean(accepted || single?.merge.observed && single.merge.merged && single.merge.sha), deployed: null };
-    const verified = Boolean(accepted || single && single.snapshot.clean && single.commit.clean
+    const facts = { pullRequest: Boolean(single), review: single?.review.approved ?? null,
+      merge: Boolean(single?.merge.observed && single.merge.merged && single.merge.sha), deployed: null };
+    const verified = Boolean(single && single.snapshot.clean && single.commit.clean
       && (contractValue?.verificationRequired === false || single.verification.matched)
       && (!contractValue?.reviewRequired || single.review.observed && single.review.approved));
-    return { ...delivery, observation: accepted ? { source: "accepted-external-delivery" as const, revision: bindingEvent!.sequence, observedAt: bindingEvent!.occurredAt } : singleEvent ? { source: "completion-observation" as const, revision: singleEvent.sequence, observedAt: singleEvent.occurredAt } : null,
-      facts, boundaryObserved: verified && (delivery.boundary === "pr" ? facts.pullRequest && Boolean(accepted || single?.push.matchesHead) : delivery.boundary === "review" ? facts.review === true && Boolean(single?.push.matchesHead) : delivery.boundary === "merge" ? facts.merge : false) };
+    return { ...delivery, observation: singleEvent ? { source: "completion-observation" as const, revision: singleEvent.sequence, observedAt: singleEvent.occurredAt } : null,
+      facts, boundaryObserved: verified && (delivery.boundary === "pr" ? facts.pullRequest && Boolean(single?.push.matchesHead) : delivery.boundary === "review" ? facts.review === true && Boolean(single?.push.matchesHead) : delivery.boundary === "merge" ? facts.merge : false) };
   });
   return { mapping: { revision: stored.revision, ...map, deliveries, staleIssueIds, authority: "none" as const }, unmappedIssueIds: [...currentIds].filter(id => !map.units.some(u => u.issueId === id)) };
 }

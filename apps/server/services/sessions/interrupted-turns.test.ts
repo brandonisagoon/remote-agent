@@ -4,9 +4,9 @@ import path from "node:path";
 import { createFakeAgentRuntime } from "../../../../test-support/agent-runtime.ts";
 import { testConfig } from "../../../../test-support/config.ts";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
-import { CLEANUP_INSTRUCTION } from "../tasks/cleanup-inbox.ts";
 import { deliverInstructions, queueInstruction } from "./inbox.ts";
 import { continuationFor, continueInterruptedTurns, currentAttempt, firstAttempt, recoverCrashedTurns, sessionsToWaitFor } from "./interrupted-turns.ts";
+import { CLEANUP_MARKER } from "./removed-instructions.ts";
 
 let db: TestDatabase;
 beforeEach(async () => { db = await createTestDatabase(); });
@@ -161,7 +161,7 @@ test("an update waits for merges, cleanups and tasks approved for merging", asyn
   const mark = (runtimeSessionId: string, action: string, source: string, value: object, key = `${runtimeSessionId}-work`) =>
     db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId, action, source, key, value: JSON.stringify(value) } });
   await mark("merge", "workflow-dispatch", "linear", { state: "Merge" });
-  await mark("cleanup", CLEANUP_INSTRUCTION, "cleanup-inbox", {});
+  await mark("cleanup", CLEANUP_MARKER.action, CLEANUP_MARKER.source, {});
   await mark("plain", "workflow-dispatch", "linear", { state: "In Progress" });
   for (const [id, boundary] of [["approved", "merge"], ["review", "review"]] as const) {
     const task = await addTask(id);

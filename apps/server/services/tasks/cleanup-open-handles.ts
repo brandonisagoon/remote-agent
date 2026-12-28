@@ -1,5 +1,5 @@
+import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { assertFinalizationPath } from "./finalization-resources.ts";
 import { unidentifiedFilesystemHandle } from "./filesystem-handle-diagnostic.ts";
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -57,6 +57,19 @@ function assertPathsHandleInventory(roots: string[], output: Buffer, ignored: Re
   if (unavailable.length) throw new UnavailableHandleInventoryError(unavailable);
 }
 
+/** Check every ancestor without following a symlink, including when the leaf has been removed. */
+async function assertPathWithoutSymlinks(file: string) {
+  if (!path.isAbsolute(file) || path.normalize(file) !== file) throw new Error("An exact absolute path is required");
+  let current = path.parse(file).root;
+  for (const part of file.slice(current.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    const stat = await lstat(current).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+    if (!stat) return;
+    if (stat.isSymbolicLink()) throw new Error("Worktree path contains a symlink");
+    if (current !== file && !stat.isDirectory()) throw new Error("Worktree path ancestor changed");
+  }
+}
+
 export async function assertLinkedRootIdle(root: string, run: HandleCommand = command) {
   return assertLinkedPathsIdle([root], run);
 }
@@ -75,7 +88,7 @@ function processesNamed(names: string[], run: HandleCommand) {
  * `ignoreProcesses` exempts executables by name. */
 export async function assertLinkedPathsIdle(roots: string[], run: HandleCommand = command, ignoreProcesses: string[] = []) {
   if (!roots.length || roots.length > 2000 || new Set(roots).size !== roots.length) throw new Error("Filesystem observation scope is invalid");
-  for (const root of roots) await assertFinalizationPath(root);
+  for (const root of roots) await assertPathWithoutSymlinks(root);
   for (let attempt = 0; attempt < 3; attempt++) {
     const ignored = ignoreProcesses.length ? processesNamed(ignoreProcesses, run) : new Set<number>();
     const processes = run(["ps", "-axo", "pid=,command="]);
@@ -88,7 +101,7 @@ export async function assertLinkedPathsIdle(roots: string[], run: HandleCommand 
       if (error instanceof UnavailableHandleInventoryError && attempt < 2) continue;
       throw error;
     }
-    for (const root of roots) await assertFinalizationPath(root);
+    for (const root of roots) await assertPathWithoutSymlinks(root);
     return;
   }
 }

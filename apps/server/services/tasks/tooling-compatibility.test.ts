@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import deployedManifest from "../../../../test-support/fixtures/drafted-2d05a52-capabilities.json";
-import previousManifest from "../../../../test-support/fixtures/drafted-b11109b-capabilities.json";
-import currentManifest from "../../../../test-support/fixtures/drafted-f08c87c-capabilities.json";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,9 +11,7 @@ import { beginRuntimeSession } from "../sessions/runtime-registry.ts";
 import { beginTask } from "./store.ts";
 import { prepareTaskPrompt } from "./preparation.ts";
 import { resolveToolingCompatibility } from "./tooling-compatibility.ts";
-import { resolveSessionToolingCapability } from "./tooling-capabilities.ts";
 import { taskPublicationContext } from "../sessions/task-publication.ts";
-import { recordDevelopmentIntent } from "./development-intent.ts";
 import { createApp } from "../../app.ts";
 import { deliverManagedMerge } from "../../workers/product/workflow/merge-delivery.ts";
 import { CompletionContractInput, setCompletionContract, type OwnerMergeApproval } from "./completion.ts";
@@ -34,7 +29,7 @@ function write(root: string, relative: string, text: string) { mkdirSync(path.di
 function commit(root: string) { git(root, "add", "."); git(root, "commit", "-m", "fixture"); return git(root, "rev-parse", "HEAD"); }
 const workflow: WorkflowConfig = { id: "merge", on: "issue.state-changed", when: [{ "issue.state": ["Merge"] }], connectionId: null, deliver: "message-session", providerId: "codex", model: null, plan: null, skill: { skillset: "merge", flags: [] } };
 
-async function fixture(pinnedPreparation = false, evaluationRoot?: string) {
+async function fixture(pinnedPreparation = false) {
   const source = path.join(directory, "source"); mkdirSync(source);
   git(source, "init"); git(source, "config", "user.name", "Fixture"); git(source, "config", "user.email", "fixture@example.com");
   write(source, "AGENTS.md", "Pinned owner authorizes isolated headless verification.");
@@ -43,19 +38,10 @@ async function fixture(pinnedPreparation = false, evaluationRoot?: string) {
   write(source, ".remote-agent-capabilities.json", JSON.stringify({ version: 1, capabilities: {
     prepare: { instructions: "agent-skills/prepare/instructions.md", adapter: "src/cli.ts" },
     merge: { instructions: "agent-skills/merge/instructions.md", adapter: "src/cli.ts" },
-    cleanup: { instructions: "agent-skills/merge/instructions.md", adapter: "src/cli.ts" },
-    runtime: { instructions: "projects/runtime.md", adapter: "src/cli.ts" },
-    browser: { instructions: "projects/browser.md", adapter: "src/cli.ts" },
-    "development-credentials": { instructions: "credentials/README.md", adapter: "src/credentials-backup.ts" },
   } }));
   write(source, "agent-skills/prepare/instructions.md", "Host preparation capability: inspect the actual task services.");
   write(source, "agent-skills/merge/instructions.md", "Host merge capability: finish authorized commit, push, PR and cleanup; recheck Merge authority.");
   write(source, "src/cli.ts", "// committed adapter fixture");
-  write(source, "projects/runtime.md", "Reviewed remote runtime: reuse the exact recorded database and saved data.");
-  write(source, "projects/browser.md", "Reviewed headless browser: reuse the task-owned profile and verify the actual app.");
-  write(source, "credentials/README.md", "Approved development recovery: inspect field names, verify integrity, export only task-required keys. Never use production fallback. Decryption is not provider validation.");
-  write(source, "src/credentials-backup.ts", "throw new Error('Capability resolution must not execute this adapter');");
-  if (evaluationRoot) for (const file of [".remote-agent-capabilities.json", "projects/greenfield/runtime.md", "projects/greenfield/browser.md", "projects/greenfield/evaluation-cases.md", "projects/greenfield/lot-regression-2026-11-05.md", "projects/greenfield/evaluation-report-template.md"]) write(source, file, readFileSync(path.join(evaluationRoot, file), "utf8"));
   const hostRevision = commit(source);
   const config = testConfig({ installRoot: path.join(directory, "install") });
   const repository = { ...config.repository, root: path.join(directory, "product"), tooling: { root: source, revision: oldRevision } };
@@ -101,7 +87,7 @@ test("missing composed preparation uses committed pinned constituents and retain
   expect(prepared.prompt).toContain("pinned constituent instructions");
   expect(prepared.prompt).toContain("Pinned owner authorizes isolated headless verification");
   expect(prepared.prompt).toContain("Preserve the owner request");
-  expect(prepared.prompt).toContain("resolve_tooling_capability");
+  expect(prepared.prompt).not.toContain("resolve_tooling_capability");
   expect(prepared.prompt).not.toContain("{{SKILL:");
   const task = await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } });
   expect(task).toMatchObject({ toolingRevision: f.oldRevision, pinnedToolingRoot: f.oldPin, phase: "preparing", environmentStatus: "degraded" });
@@ -118,253 +104,15 @@ test("host preparation capability is versioned and does not borrow mutable sourc
   expect(git(f.oldPin, "rev-parse", "HEAD")).toBe(f.oldRevision);
 });
 
-test("old pin resolves development credentials with durable provenance, no adapter effects and unchanged pins", async () => {
+test("a manifest may also declare capabilities this server does not use", async () => {
   const f = await fixture();
-  write(f.source, "credentials/README.md", "UNCOMMITTED SOURCE MUST NOT ENTER CAPABILITY");
-  write(f.source, "src/credentials-backup.ts", "UNCOMMITTED ADAPTER");
-  const input = { prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "development-credentials" as const };
-  const first = await resolveSessionToolingCapability(input);
-  const again = await resolveSessionToolingCapability(input);
-  expect(again).toEqual(first);
-  expect(first.receipt).toMatchObject({ source: "configured-host", capabilityRevision: f.hostRevision, taskToolingRevision: f.oldRevision,
-    adapter: realpathSync(path.join(f.hostPin, "src/credentials-backup.ts")) });
-  expect(first.instructions).toContain("Approved development recovery");
-  expect(first.instructions).toContain("invalid credentials and provider outage");
-  expect(first.instructions).toContain("Never use production fallback");
-  expect(first.instructions).not.toContain("UNCOMMITTED");
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability" } })).toBe(1);
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-  expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({ toolingRevision: f.oldRevision, pinnedToolingRoot: f.oldPin, primarySessionId: f.session.id });
-  expect(existsSync(path.join(f.oldPin, "src/credentials-backup.ts"))).toBeFalse();
-});
-
-test("credential capability route rejects arbitrary names and paths and uses task-bound identity", async () => {
-  const f = await fixture();
-  const app = createApp({ config: f.config, prisma: db.prisma, agentRuntime: f.runtime });
-  const request = (body: unknown, sessionId = f.session.id) => app.request(`/api/sessions/${sessionId}/tooling-capability`, {
-    method: "POST", headers: { authorization: `Bearer ${f.config.apiKey}`, "content-type": "application/json" }, body: JSON.stringify(body),
-  });
-  for (const body of [{ capability: "merge" }, { capability: "production-credentials" }, { capability: "development-credentials", adapter: "/tmp/arbitrary.ts" }]) {
-    expect((await request(body)).status).toBe(400);
-  }
-  expect((await request({ capability: "development-credentials" }, "another-session")).status).toBe(409);
-  expect((await request({ capability: "development-credentials" })).status).toBe(200);
-});
-
-for (const capability of ["runtime", "browser"] as const) {
-  test(`existing task resolves ${capability} from committed host tooling without repinning or starting work`, async () => {
-    const f = await fixture(true);
-    write(f.source, `projects/${capability}.md`, "UNCOMMITTED MUST NOT EXECUTE");
-    const result = await resolveSessionToolingCapability({ prisma: db.prisma, config: f.config, sessionId: f.session.id, capability });
-    expect(result.receipt).toMatchObject({ capability, source: "configured-host", capabilityRevision: f.hostRevision, taskToolingRevision: f.oldRevision,
-      adapter: realpathSync(path.join(f.hostPin, "src/cli.ts")) });
-    expect(result.instructions).toContain(capability === "runtime" ? "exact recorded database" : "task-owned profile");
-    expect(result.instructions).not.toContain("UNCOMMITTED");
-    expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-    expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({ primarySessionId: f.session.id, toolingRevision: f.oldRevision, pinnedToolingRoot: f.oldPin });
-    await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { ownerPaused: true } });
-    await expect(resolveSessionToolingCapability({ prisma: db.prisma, config: f.config, sessionId: f.session.id, capability })).rejects.toThrow("paused");
-  });
-}
-
-// Exact manifest from Drafted 2d05a52d6ad9fe6237772ef9d07dae3a5740c894.
-// Exercise the committed manifest through the same route used by real primaries.
-async function withRuntimeManifest(contracts: unknown) {
-  const f = await fixture(true);
-  const manifest = structuredClone(deployedManifest);
-  write(f.source, manifest.capabilities.runtime.instructions, "Reviewed deployed runtime instructions");
-  write(f.source, ".remote-agent-capabilities.json", JSON.stringify({ ...manifest, capabilities: {
-    ...manifest.capabilities, runtime: { ...manifest.capabilities.runtime, observationContracts: contracts },
+  write(f.source, ".remote-agent-capabilities.json", JSON.stringify({ version: 1, catalogue: "drafted", capabilities: {
+    prepare: { instructions: "agent-skills/prepare/instructions.md", adapter: "src/cli.ts", observationContracts: ["test-identity-preparation/v1"] },
+    runtime: { instructions: "missing.md", adapter: "missing.ts", observationContracts: ["compute-traffic/v1"] },
   } }));
-  const revision = commit(f.source);
-  f.repository.tooling.revision = revision;
-  const hostPin = f.pin(revision);
-  const app = createApp({ config: f.config, prisma: db.prisma, agentRuntime: f.runtime });
-  const request = () => app.request(`/api/sessions/${f.session.id}/tooling-capability`, {
-    method: "POST", headers: { authorization: `Bearer ${f.config.apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ capability: "runtime" }),
-  });
-  return { ...f, revision, hostPin, request };
-}
-
-for (const contracts of [deployedManifest.capabilities.runtime.observationContracts, previousManifest.capabilities.runtime.observationContracts, ["compute-traffic/v1"], ["compute-baseline/v1", "compute-traffic/v1"], ["compute-traffic/v1", "compute-baseline/v1", "runtime-configuration/v1"],
-  ["compute-traffic/v1", "compute-baseline/v1", "runtime-configuration/v1", "runtime-neon-recovery/v1"],
-  ["compute-traffic/v1", "runtime-configuration/v1", "runtime-configuration-refusal/v1", "runtime-review-configuration/v1", "compute-baseline/v1", "compute-reclamation/v1", "compute-historical-accounting/v1", "runtime-neon-recovery/v1"],
-  ["compute-traffic/v1", "runtime-configuration/v1", "runtime-configuration-refusal/v1", "runtime-review-configuration/v1", "runtime-preview-host-configuration/v1", "compute-baseline/v1", "compute-reclamation/v1", "compute-historical-accounting/v1", "runtime-neon-recovery/v1"]]) {
-  test(`deployed runtime manifest resolves supported contracts ${contracts.join(",")}`, async () => {
-    const f = await withRuntimeManifest(contracts);
-    const response = await f.request();
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ receipt: { capability: "runtime", source: "configured-host",
-      capabilityRevision: f.revision, taskToolingRevision: f.oldRevision, adapter: realpathSync(path.join(f.hostPin, "src/cli.ts")) } });
-    expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability" } })).toBe(1);
-    expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-    expect(await db.prisma.remoteTaskResource.count()).toBe(0);
-    expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({
-      primarySessionId: f.session.id, toolingRevision: f.oldRevision, pinnedToolingRoot: f.oldPin,
-    });
-    await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { ownerPaused: true } });
-    expect((await f.request()).status).toBe(409);
-  });
-}
-
-for (const contracts of [[], ["compute-traffic/v1", "compute-traffic/v1"], ["compute-traffic/v1", "unknown/v1"], ["runtime-neon-recovery/v2"], ["runtime-neon-recovery/v1", "runtime-neon-recovery/v1"],
-  ["runtime-configuration-refusal/v2"], ["runtime-configuration-refusal/v1", "runtime-configuration-refusal/v1"],
-  ["compute-traffic/v2"], ["compute-traffic/v1", "compute-baseline/v1", "compute-baseline/v1"], "compute-traffic/v1", null]) {
-  test(`deployed runtime manifest rejects invalid contracts ${JSON.stringify(contracts)}`, async () => {
-    const f = await withRuntimeManifest(contracts);
-    expect((await f.request()).status).toBe(409);
-    expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability" } })).toBe(0);
-    expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-    expect((await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toolingRevision).toBe(f.oldRevision);
-  });
-}
-
-// Exact complete manifest from Drafted f08c87c3f8d773f5ab5412daaf4e05fb4b7ca0d0.
-// Recovery observations must not strand the ordinary capability or configuration path.
-async function withCurrentManifest(prepareContracts: unknown = currentManifest.capabilities.prepare.observationContracts) {
-  const f = await fixture(true);
-  const manifest = structuredClone(currentManifest);
-  for (const [name, capability] of Object.entries(manifest.capabilities)) {
-    write(f.source, capability.instructions, `Reviewed ${name} instructions`);
-  }
-  write(f.source, ".remote-agent-capabilities.json", JSON.stringify({ ...manifest, capabilities: {
-    ...manifest.capabilities, prepare: { ...manifest.capabilities.prepare, observationContracts: prepareContracts },
-  } }));
-  const revision = commit(f.source);
-  f.repository.tooling.revision = revision;
-  const hostPin = f.pin(revision);
-  const app = createApp({ config: f.config, prisma: db.prisma, agentRuntime: f.runtime });
-  const request = (capability: string) => app.request(`/api/sessions/${f.session.id}/tooling-capability`, {
-    method: "POST", headers: { authorization: `Bearer ${f.config.apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ capability }),
-  });
-  return { ...f, revision, hostPin, request };
-}
-
-for (const capability of ["runtime", "browser", "cleanup", "development-credentials"] as const) {
-  test(`current complete manifest resolves ${capability} with preparation observations and preserves ownership`, async () => {
-    const f = await withCurrentManifest();
-    const first = await f.request(capability);
-    expect(first.status).toBe(200);
-    const result = await first.json();
-    expect(result.receipt).toMatchObject({ capability, source: "configured-host", capabilityRevision: f.revision,
-      taskToolingRevision: f.oldRevision, adapter: realpathSync(path.join(f.hostPin, currentManifest.capabilities[capability].adapter)) });
-    expect(await (await f.request(capability)).json()).toEqual(result);
-    expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability" } })).toBe(1);
-    expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-    expect(await db.prisma.remoteTaskResource.count()).toBe(0);
-    expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({
-      primarySessionId: f.session.id, toolingRevision: f.oldRevision, pinnedToolingRoot: f.oldPin,
-    });
-    await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { ownerPaused: true } });
-    expect((await f.request(capability)).status).toBe(409);
-  });
-}
-
-for (const contracts of [[], ["test-identity-preparation/v2"], ["test-identity-preparation/v1", "test-identity-preparation/v1"], ["unknown/v1"], "test-identity-preparation/v1", null]) {
-  test(`current complete manifest refuses malformed preparation observations ${JSON.stringify(contracts)}`, async () => {
-    const f = await withCurrentManifest(contracts);
-    expect((await f.request("runtime")).status).toBe(409);
-    expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability" } })).toBe(0);
-    expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-    expect((await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toolingRevision).toBe(f.oldRevision);
-  });
-}
-
-test("real capability refusal exposes one durable blocker, then resolves on a successful reread without repinning", async () => {
-  const f = await withCurrentManifest(["test-identity-preparation/v2"]);
-  const failed = await f.request("runtime");
-  expect(failed.status).toBe(409);
-  expect((await failed.json()).error).toContain("inspect_task");
-  expect((await taskPublicationContext(db.prisma, f.task)).publicationSubjects).toContainEqual({
-    subject: { kind: "capability", id: "runtime" }, status: "blocked", code: "tooling-capability-unavailable",
-  });
-  expect((await f.request("runtime")).status).toBe(409);
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability-resolution" } })).toBe(1);
-  write(f.source, ".remote-agent-capabilities.json", JSON.stringify(currentManifest));
-  f.repository.tooling.revision = commit(f.source); f.pin(f.repository.tooling.revision);
-  expect((await f.request("runtime")).status).toBe(200);
-  expect((await taskPublicationContext(db.prisma, f.task)).publicationSubjects).toContainEqual({
-    subject: { kind: "capability", id: "runtime" }, status: "resolved",
-  });
-  expect((await f.request("runtime")).status).toBe(200);
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability-resolution" } })).toBe(2);
-  expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({ toolingRevision: f.oldRevision, primarySessionId: f.session.id });
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-  expect(await db.prisma.toolingOperation.count()).toBe(0);
-});
-
-test("revoked ownership during a failed capability read records no blocker or execution", async () => {
-  const f = await fixture(true);
-  await expect(resolveSessionToolingCapability({ prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "runtime" }, async () => {
-    await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { ownerPaused: true } });
-    throw new Error("Manifest unavailable");
-  })).rejects.toThrow("paused");
-  expect(await db.prisma.runtimeMetadataEvent.count()).toBe(0);
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-  expect(await db.prisma.runtimeEventCursor.count()).toBe(0);
-});
-
-test("paused runtime resolution requires the exact development intent and cannot resolve another capability or a superseded request", async () => {
-  const f = await fixture(true), context = { prisma: db.prisma, config: f.config, taskId: f.task.id };
-  const development = await recordDevelopmentIntent({ ...context, request: { action: "pause", development: true, requestKey: "desktop-pause" } });
-  const input = { prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "runtime" as const, development };
-  expect((await resolveSessionToolingCapability(input)).receipt.capability).toBe("runtime");
-  await expect(resolveSessionToolingCapability({ ...input, capability: "browser" } as any)).rejects.toThrow();
-  await expect(resolveSessionToolingCapability({ ...input, development: { ...development, intentDigest: "0".repeat(64) } })).rejects.toThrow("changed");
-  await recordDevelopmentIntent({ ...context, request: { action: "resume", development: true, requestKey: "new-owner-resume" } });
-  await expect(resolveSessionToolingCapability(input)).rejects.toThrow("changed");
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-});
-
-test("old pin resolves named cleanup without running effects, changing authority or repinning", async () => {
-  const f = await fixture();
-  const input = { prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "cleanup" as const };
-  const result = await resolveSessionToolingCapability(input);
-  expect(result.receipt).toMatchObject({ capability: "cleanup", capabilityRevision: f.hostRevision, taskToolingRevision: f.oldRevision });
-  expect(result.instructions).toContain("not new deletion or merge authority");
-  expect(result.instructions).toContain("independently verified absence");
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "completion-contract" } })).toBe(0);
-  expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toMatchObject({ primarySessionId: f.session.id, toolingRevision: f.oldRevision, pinnedToolingRoot: f.oldPin });
-  await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { phase: "closed" } });
-  await expect(resolveSessionToolingCapability(input)).rejects.toThrow("closed");
-});
-
-test("undeclared development credential capability fails concretely without upgrading the task", async () => {
-  const f = await fixture();
-  write(f.source, ".remote-agent-capabilities.json", JSON.stringify({ version: 1, capabilities: {} }));
   const revision = commit(f.source); f.repository.tooling.revision = revision; f.pin(revision);
-  await expect(resolveSessionToolingCapability({ prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "development-credentials" })).rejects.toThrow("does not supply capability development-credentials");
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability" } })).toBe(0);
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "tooling-capability-resolution" } })).toBe(1);
-  expect((await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toolingRevision).toBe(f.oldRevision);
-});
-
-test("closure and source ownership revocation block resolution before preparing a host checkout", async () => {
-  const f = await fixture();
-  const input = { prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "development-credentials" as const };
-  let invoked = false;
-  const resolve: typeof resolveToolingCompatibility = async () => { invoked = true; throw new Error("must not run"); };
-  await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { phase: "closed" } });
-  await expect(resolveSessionToolingCapability(input, resolve)).rejects.toThrow("closed");
-  await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { phase: "working" } });
-  await db.prisma.runtimeSessionResourceLink.updateMany({ where: { runtimeSessionId: f.session.id }, data: { endedAt: new Date() } });
-  await expect(resolveSessionToolingCapability(input, resolve)).rejects.toThrow("revoked");
-  expect(invoked).toBeFalse();
-  expect(await db.prisma.runtimeMetadataEvent.count()).toBe(0);
-});
-
-test("worktree identity change during capability preparation prevents returning or recording authority", async () => {
-  const f = await fixture();
-  await expect(resolveSessionToolingCapability({ prisma: db.prisma, config: f.config, sessionId: f.session.id, capability: "development-credentials" }, async (input) => {
-    const resolved = await resolveToolingCompatibility(input);
-    // A changed worktree cannot receive authority prepared for the old one.
-    await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { worktreePath: "/changed-worktree" } });
-    return resolved;
-  })).rejects.toThrow("owning task primary");
-  expect(await db.prisma.runtimeMetadataEvent.count()).toBe(0);
+  const recovered = await resolveToolingCompatibility({ task: f.task, repository: f.repository, installRoot: f.config.installRoot, capability: "prepare", worktreePath: f.repository.root, seed: "Original request", pinnedToolingRoot: f.oldPin });
+  expect(recovered.receipt).toMatchObject({ source: "configured-host", capabilityRevision: revision });
 });
 
 test("old-pin Merge creates one durable continuation and provenance without a preexisting PR", async () => {
@@ -487,29 +235,3 @@ test("capability paths cannot escape the committed checkout through symlinks", a
   expect(await db.prisma.runtimeInstruction.count()).toBe(0);
   expect(existsSync(outside)).toBeTrue();
 });
-
-for (const capability of ["runtime", "browser"] as const) test.skipIf(!process.env.DRAFTED_INTEGRATION_ROOT)("actual evaluation suite reaches an older task through " + capability + " without changing its pin", async () => {
-  const f = await fixture(true, process.env.DRAFTED_INTEGRATION_ROOT);
-  const original = await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } });
-  const input = { prisma: db.prisma, config: f.config, sessionId: f.session.id, capability };
-  const result = await resolveSessionToolingCapability(input);
-  expect(result.receipt).toMatchObject({ source: "configured-host", capabilityRevision: f.hostRevision, taskToolingRevision: f.oldRevision });
-  expect(result.instructions).toContain("lot-regression/2026-11-05/v1");
-  expect(result.instructions).toContain("immutable checkout in that capability receipt");
-  expect(result.instructions).toContain("Ocean Grove is excluded");
-  const root = result.receipt.checkout, file = "projects/greenfield/lot-regression-2026-11-05.md";
-  const source = readFileSync(path.join(root, file));
-  const digest = createHash("sha256").update(source).digest("hex");
-  expect(digest).toBe("d8d8df525cd5cdb4ec1dd05c33c8e2089e78aca0ea6efbefe8027d8fb01dc2d3");
-  const casebook = readFileSync(path.join(root, "projects/greenfield/evaluation-cases.md"), "utf8");
-  expect(casebook).toContain(digest);
-  for (const id of ["STANTON", "BRADSHAW", "ALBATROSS", "WOODCREEK", "HEIDELBERG", "TYLER", "HEATHER"]) expect(casebook).toContain("LOT-" + id);
-  expect(casebook).toContain("original two reference images");
-  expect(existsSync(path.join(f.oldPin, file))).toBeFalse();
-  write(f.source, file, "UNCOMMITTED REPLACEMENT");
-  await db.prisma.$disconnect();
-  expect(await resolveSessionToolingCapability(input)).toEqual(result);
-  expect(readFileSync(path.join(root, file))).toEqual(source);
-  expect(await db.prisma.remoteTask.findUniqueOrThrow({ where: { id: f.task.id } })).toEqual(original);
-  expect(await db.prisma.runtimeInstruction.count()).toBe(0);
-}, 30_000);

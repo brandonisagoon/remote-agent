@@ -6,8 +6,8 @@ import { agentHostStore } from "../../../../lib/agent-host.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import { HostStore } from "../../../host/store.ts";
 import { deltaPromptWasSent } from "../delta/threads.ts";
-import { CLEANUP_INSTRUCTION } from "../tasks/cleanup-inbox.ts";
 import { askSessionQuestion } from "./questions.ts";
+import { CLEANUP_MARKER, isRemovedInstruction } from "./removed-instructions.ts";
 import { isResend, RESEND } from "./turn-ids.ts";
 
 /** IDs of continue messages that aren't a second attempt at an earlier instruction. */
@@ -105,6 +105,9 @@ async function continueTurn(prisma: PrismaClient, runtime: AgentSessionRuntime, 
   if (!session || session.status === "closed" || session.closedAt || task?.ownerPaused || task?.phase === "closed") {
     return settle(prisma, row, "dismissed", "Interrupted by a restart. Not continued, because the session is paused or closed.");
   }
+  if (row.instructionId && await isRemovedInstruction(prisma, { id: row.instructionId, sessionId: session.id })) {
+    return settle(prisma, row, "dismissed", "Interrupted by a restart. Not continued, because this version no longer has the feature that sent it.");
+  }
   const events = await prisma.runtimeLifecycleEvent.findMany({ where: { runtimeSessionId: session.id, requestId: row.turnId } });
   if (events.some((event) => event.phase !== "started")) {
     // It ended just before the server did. The inbox settles its instruction from the same event.
@@ -132,18 +135,16 @@ async function continueTurn(prisma: PrismaClient, runtime: AgentSessionRuntime, 
       await tx.interruptedTurn.update({ where: { id: row.id }, data: { state: "dismissed" } });
       return;
     }
-    // Keeping the instruction keeps its place in the queue, its source comment and its merge or cleanup
-    // authority. A compute offer can't be delivered twice, and a turn from an editor has no instruction.
-    const keep = instruction && !instruction.id.startsWith("compute-offer:");
-    const continuationTurnId = keep ? `${instruction.id}:retry:${row.id}` : `${FRESH_CONTINUATION}${row.id}`;
-    if (keep) {
+    // Keeping the instruction keeps its place in the queue, its source comment and its merge authority.
+    // A turn from an editor has no instruction.
+    const continuationTurnId = instruction ? `${instruction.id}:retry:${row.id}` : `${FRESH_CONTINUATION}${row.id}`;
+    if (instruction) {
       await setInstruction(tx, instruction, { state: "queued", executionRequestId: row.turnId, detail: "Interrupted by a restart; continuing." }, "queued");
     } else {
-      if (instruction) await setInstruction(tx, instruction, { state: "cancelled", detail: "Interrupted by a restart; a new message continues it." }, "attention");
       await tx.runtimeInstruction.create({ data: { id: continuationTurnId, sessionId: session.id, text: reattach ? REATTACH : CONTINUE } });
     }
     await tx.interruptedTurn.update({ where: { id: row.id }, data: {
-      state: "continued", continuedAt: new Date(), continuationTurnId, reattach, instructionId: keep ? instruction.id : continuationTurnId,
+      state: "continued", continuedAt: new Date(), continuationTurnId, reattach, instructionId: instruction?.id ?? continuationTurnId,
     } });
   });
 }
@@ -208,7 +209,7 @@ export async function sessionsToWaitFor(prisma: PrismaClient, runtime: AgentSess
     if (runtime.observeSessionActivity?.(session.id).state === "unknown") continue; // Left active by an earlier crash.
     const marked = await prisma.runtimeMetadataEvent.findFirst({ where: {
       runtimeSessionId: session.id, key: { in: delivering.filter(({ sessionId }) => sessionId === session.id).map(({ id }) => id) },
-      OR: [{ action: "workflow-dispatch", value: { contains: '"state":"Merge"' } }, { source: "cleanup-inbox", action: CLEANUP_INSTRUCTION }],
+      OR: [{ action: "workflow-dispatch", value: { contains: '"state":"Merge"' } }, CLEANUP_MARKER],
     } });
     if (marked || await approvedForMerging(prisma, session.cwd)) waitFor.push(session.id);
   }

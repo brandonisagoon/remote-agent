@@ -7,7 +7,6 @@ import { createFakeAgentRuntime } from "../../../../test-support/agent-runtime.t
 import { beginRuntimeSession } from "./runtime-registry.ts";
 import { recordSourceMessage } from "./source-messages.ts";
 import { queueInstruction, deliverInstructions } from "./inbox.ts";
-import { cleanupInboxDependencies } from "../tasks/cleanup-inbox.ts";
 import { handleCommentWebhook } from "../../integrations/linear/webhooks/comment/handler.ts";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -15,7 +14,6 @@ let db: TestDatabase;
 let config: ReturnType<typeof testConfig>;
 let runtime: ReturnType<typeof createFakeAgentRuntime>;
 const originalFetch = globalThis.fetch;
-const originalCapability = cleanupInboxDependencies.capability;
 let onRead: (() => Promise<void>) | undefined;
 let comment: any;
 beforeEach(async () => {
@@ -27,7 +25,7 @@ beforeEach(async () => {
     throw new Error(`Unexpected provider request: ${query}`);
   }) as typeof fetch;
 });
-afterEach(async () => { globalThis.fetch = originalFetch; cleanupInboxDependencies.capability = originalCapability; await db.cleanup(); });
+afterEach(async () => { globalThis.fetch = originalFetch; await db.cleanup(); });
 async function fixture() {
   const session = await beginRuntimeSession(db.prisma, { sessionKey: "report-primary", agent: "codex", cwd: "/tmp/report-primary", repositoryId: config.activeRepositoryId, machineId: config.machine, role: "primary" });
   await db.prisma.runtimeSession.update({ where: { id: session.id }, data: { status: "idle" } });
@@ -153,33 +151,6 @@ test("same-key concurrent requests converge on one external receipt without mana
   expect(results[0].receipt.id).toBe(results[1].receipt.id);
   expect(await db.prisma.runtimeSourceMessageResolution.count()).toBe(1);
   expect(runtime.sentMessages).toEqual([]);
-});
-
-test("a held self-report blocks its cleanup only until truthful disposition, while another owner still progresses", async () => {
-  const f = await fixture();
-  config.repository.tooling = { root: "/configured", revision: "b".repeat(40) };
-  config.repositories = { ...config.repositories, [config.repository.id]: config.repository };
-  const capability = { contract: "remote-agent.tooling-capability/v1" as const, capability: "cleanup" as const, source: "configured-host" as const, taskToolingRevision: f.task.toolingRevision, capabilityRevision: "b".repeat(40), checkout: "/immutable/current", adapter: "/immutable/current/src/cli.ts", instructions: "/immutable/current/cleanup.md" };
-  cleanupInboxDependencies.capability = async () => ({ receipt: capability, instructions: "Existing immutable cleanup instructions" });
-  const contract = await db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, source: `owner:${f.task.id}`, action: "completion-contract", key: "original", value: JSON.stringify({ boundary: "merge", verificationRequired: false }) } });
-  await db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, source: "runtime", action: "cleanup-provider-transport", key: "original-transport", value: JSON.stringify({ version: 1, mode: "cleanup", identityDigest: "frozen", sessionId: f.session.id, cwd: f.session.cwd, sourceDev: 1, sourceIno: 2, executionCwd: "/private/cleanup", dev: 1, ino: 3, previousRevision: 0 }) } });
-  const cleanup = await queueInstruction(db.prisma, { sessionId: f.session.id, requestId: "synthetic-cleanup", text: "Continue original cleanup" });
-  const marker = await db.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, source: "cleanup-inbox", action: "finalization-cleanup-instruction", key: cleanup.id, value: JSON.stringify({ version: 1, taskId: f.task.id, sessionId: f.session.id, requestKey: `finalize:${f.task.id}`, worktree: f.task.worktreePath, repositoryId: f.task.repositoryId, machineId: f.task.machineId, toolingRevision: f.task.toolingRevision, pinnedToolingRoot: f.task.pinnedToolingRoot, contractRevision: contract.sequence, contractDigest: sha(contract.value!), capability }) } });
-  const other = await beginRuntimeSession(db.prisma, { sessionKey: "other-owner", agent: "codex", cwd: "/tmp/other-owner", repositoryId: config.activeRepositoryId, machineId: config.machine, role: "primary" });
-  await db.prisma.runtimeSession.update({ where: { id: other.id }, data: { status: "idle" } });
-  runtime.putSession({ ...other, status: "idle" });
-  await queueInstruction(db.prisma, { sessionId: other.id, requestId: "real-other-work", text: "Do independent owner work" });
-  await deliverInstructions(db.prisma, runtime, config);
-  for (let i = 0; i < 100 && (await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: "real-other-work" } })).state !== "completed"; i++) await Bun.sleep(5);
-  expect(runtime.sentMessages.map(row => row.requestId)).toEqual(["real-other-work"]);
-  expect(await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: cleanup.id } })).toEqual(cleanup);
-  expect((await f.post()).status).toBe(200);
-  await deliverInstructions(db.prisma, runtime, config);
-  for (let i = 0; i < 100 && (await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: cleanup.id } })).state !== "completed"; i++) await Bun.sleep(5);
-  expect(runtime.sentMessages.map(row => row.requestId)).toEqual(["real-other-work", "synthetic-cleanup"]);
-  expect(await db.prisma.runtimeMetadataEvent.findUniqueOrThrow({ where: { sequence: marker.sequence } })).toEqual(marker);
-  expect(await db.prisma.runtimeMetadataEvent.findUniqueOrThrow({ where: { sequence: contract.sequence } })).toEqual(contract);
-  expect((await db.prisma.runtimeInstruction.findUniqueOrThrow({ where: { id: f.instruction.id } })).executionRequestId).toBeNull();
 });
 
 test("cancelled HTTP cannot accept a provider observation that finishes later", async () => {

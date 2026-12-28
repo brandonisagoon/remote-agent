@@ -14,7 +14,6 @@ import { deliverInstructions } from "../sessions/inbox.ts";
 import { issueUpdateDelivery, publishSessionIssueUpdate } from "../sessions/issue-updates.ts";
 import { assertCompletionAllowed, recordOwnerMergeApproval, setCompletionContract, CompletionContractInput } from "./completion.ts";
 import { completionObservation, type PullRequestObservation } from "./completion-observation.ts";
-import { prepareTaskFinalization, confirmTaskFinalization } from "./finalization.ts";
 
 let directory: string, db: TestDatabase;
 beforeEach(async () => { directory = realpathSync(mkdtempSync(path.join(tmpdir(), "old-pin-merge-lifecycle-"))); db = await createTestDatabase(); });
@@ -42,7 +41,7 @@ async function fixture(configurationOnly = false) {
   write(tooling, "AGENTS.md", "Preserve the original task policy and run its checks.");
   const oldRevision = commit(tooling, "before merge capability");
   write(tooling, ".remote-agent-capabilities.json", JSON.stringify({ version: 1, capabilities: { merge: { instructions: "agent-skills/merge/instructions.md", adapter: "src/cli.ts" } } }));
-  write(tooling, "agent-skills/merge/instructions.md", "Start at the verified revision. Reconcile staging, rerun affected checks, preserve push hooks, create or inspect the matching PR, verify merge, confirm cleanup, publish Done, and close last. Recheck owner Merge authority at every step.");
+  write(tooling, "agent-skills/merge/instructions.md", "Start at the verified revision. Reconcile staging, rerun affected checks, preserve push hooks, create or inspect the matching PR, verify merge, publish Done, and close last. Recheck owner Merge authority at every step.");
   write(tooling, "src/cli.ts", "// Controlled fixture adapter boundary; never a task repin.");
   const hostRevision = commit(tooling, "versioned merge capability");
   const config = testConfig({ installRoot: path.join(directory, "install") });
@@ -65,7 +64,7 @@ async function fixture(configurationOnly = false) {
   const issue = { id: "source", identifier: "DRA-48", branchName: "codex/task", title: "Accepted task", description: "Merge accepted work", state: states[0]!, team: { states: { nodes: states } }, labels: { nodes: [] }, relations: { nodes: [] }, inverseRelations: { nodes: [] } };
   const runtime = createFakeAgentRuntime([{ id: session.id, role: "primary", status: "idle", cwd: worktree, repositoryId: task.repositoryId, machineId: task.machineId }]);
   let pr: PullRequestObservation | null = null;
-  const effects = { checks: 0, push: 0, pr: 0, merge: 0, cleanup: 0, comments: 0, states: 0 };
+  const effects = { checks: 0, push: 0, pr: 0, merge: 0, comments: 0, states: 0 };
   const observer = { ...completionObservation,
     repository: async () => ({ repository: "owner/product", remote: "origin" }),
     discover: async () => { if (!pr) throw new Error("No matching PR exists yet"); return { repository: "owner/product", remote: "origin", pullRequest: 1, baseBranch: "staging", head: pr.headRefOid, url: pr.url }; },
@@ -77,8 +76,6 @@ async function fixture(configurationOnly = false) {
     compose: async () => { throw new Error("Old pin has no merge skill"); }, recordApproval: (input) => recordOwnerMergeApproval(input, observer) });
   const gate = { prisma: db.prisma, config, sessionId: session.id };
   const source = async () => ({ session, link, config, issue });
-  const finalization = { ...gate, requestKey: "finalize:task" };
-  const finalizationDependencies = { source, completion: (input: typeof gate) => assertCompletionAllowed(input, observer), snapshot: completionObservation.snapshot };
   const client = { ...issueUpdateDelivery, source, read: async () => issue, graph: async () => ({ id: issue.id, identifier: issue.identifier, children: [], states }),
     complete: async () => { await assertCompletionAllowed(gate, observer); },
     create: async (_config: unknown, input: { id?: string }) => { effects.comments++; return { id: input.id! }; },
@@ -105,10 +102,10 @@ async function fixture(configurationOnly = false) {
     pr.state = "MERGED"; pr.mergeCommit = { oid: merged }; effects.merge++;
     git(worktree, "fetch", "origin", "staging"); expect(git(worktree, "merge-base", "--is-ancestor", merged, "origin/staging")).toBe("");
   };
-  return { task, session, config, product, remote, worktree, tooling, oldPin, oldRevision, hostRevision, base, runtime, dispatch, gate, observer, effects, reconcile, publishAndMerge, hookLog, hookFailure, finalization, finalizationDependencies, client, issue };
+  return { task, session, config, product, remote, worktree, tooling, oldPin, oldRevision, hostRevision, base, runtime, dispatch, gate, observer, effects, reconcile, publishAndMerge, hookLog, hookFailure, client, issue };
 }
 
-test("old-pin owner Merge continues through reconciled hooked publication, verified merge, cleanup and Done without a repin", async () => {
+test("old-pin owner Merge continues through reconciled hooked publication, verified merge, Done and close without a repin", async () => {
   const f = await fixture();
   expect(existsSync(path.join(f.oldPin, "agent-skills/merge/instructions.md"))).toBe(false);
   expect((await f.dispatch()).status).toBe("delivered");
@@ -128,21 +125,11 @@ test("old-pin owner Merge continues through reconciled hooked publication, verif
   expect(readFileSync(f.hookLog, "utf8").trim().split("\n")).toHaveLength(2);
   expect((await assertCompletionAllowed(f.gate, f.observer)).receipts.merge.merged).toBe(true);
   await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { phase: "complete" } });
-  const owned = path.join(directory, "owned-preview"), foreign = path.join(directory, "foreign-preview"); mkdirSync(owned); mkdirSync(foreign);
-  const resource = await db.prisma.remoteTaskResource.create({ data: { taskId: f.task.id, key: "preview", purpose: "browser", kind: "profile", externalId: owned, state: "ready" } });
-  const prepared = await prepareTaskFinalization(f.finalization, f.finalizationDependencies);
-  rmSync(owned, { recursive: true }); f.effects.cleanup++;
-  await db.prisma.remoteTaskResource.update({ where: { id: resource.id }, data: { state: "released" } });
-  git(f.product, "worktree", "remove", f.worktree);
-  await db.prisma.$disconnect(); // Process interruption after irreversible cleanup.
-  expect(await prepareTaskFinalization(f.finalization, f.finalizationDependencies)).toEqual(prepared);
-  const confirmed = await confirmTaskFinalization(f.finalization, f.finalizationDependencies);
-  expect(await confirmTaskFinalization(f.finalization, f.finalizationDependencies)).toEqual(confirmed);
-  const update = { ...f.gate, requestKey: "finalize:task:done", body: "PR1 merged, checks passed, exact cleanup confirmed; session is closing.", expectedState: "Merge", state: "Done", evidence: [] };
+  await db.prisma.$disconnect();
+  const update = { ...f.gate, requestKey: "merge-done", body: "PR1 merged, checks passed; session is closing.", expectedState: "Merge", state: "Done", evidence: [] };
   expect((await publishSessionIssueUpdate(update, f.client)).published).toBe(true);
   expect((await publishSessionIssueUpdate(update, f.client)).published).toBe(true);
-  expect(f.effects).toMatchObject({ push: 1, pr: 1, merge: 1, cleanup: 1, comments: 1, states: 1 });
-  expect(existsSync(foreign)).toBe(true);
+  expect(f.effects).toMatchObject({ push: 1, pr: 1, merge: 1, comments: 1, states: 1 });
   const app = createApp({ config: f.config, prisma: db.prisma, agentRuntime: f.runtime });
   const closed = await app.request(`/api/tasks/${f.task.id}/automation`, { method: "POST", headers: { authorization: `Bearer ${f.config.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ action: "close" }) });
   expect(closed.status).toBe(200);
@@ -157,7 +144,7 @@ test("old-pin continuation does not bypass a failing push hook or fabricate down
   writeFileSync(f.hookFailure, "Affected check fails");
   expect(() => f.publishAndMerge()).toThrow();
   expect(git(f.product, "ls-remote", "origin", "refs/heads/codex/task")).toBe("");
-  expect(f.effects).toMatchObject({ checks: 2, push: 0, pr: 0, merge: 0, cleanup: 0 });
+  expect(f.effects).toMatchObject({ checks: 2, push: 0, pr: 0, merge: 0 });
   expect((await f.dispatch()).status).toBe("existing");
   expect(await db.prisma.runtimeInstruction.count()).toBe(1);
   expect(existsSync(f.worktree)).toBe(true);
@@ -166,12 +153,10 @@ test("old-pin continuation does not bypass a failing push hook or fabricate down
 test("content-changing staging reconciliation gives an explicit stale-verification failure rather than silently completing", async () => {
   const f = await fixture(); await f.dispatch(); f.reconcile(true); f.publishAndMerge();
   await db.prisma.remoteTask.update({ where: { id: f.task.id }, data: { phase: "complete" } });
-  await expect(prepareTaskFinalization(f.finalization, f.finalizationDependencies)).rejects.toThrow("verification is missing, failed or stale");
-  expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "finalization-prepared" } })).toBe(0);
+  await expect(assertCompletionAllowed(f.gate, f.observer)).rejects.toThrow("verification is missing, failed or stale");
   expect(await db.prisma.runtimeMetadataEvent.count({ where: { action: "completion-verification" } })).toBe(1);
   expect(existsSync(f.worktree)).toBe(true);
   expect(f.issue.state.name).toBe("Merge");
-  expect(f.effects.cleanup).toBe(0);
 });
 
 test("old-pin Merge dispatch preserves explicit configuration-only scope on its original primary", async () => {

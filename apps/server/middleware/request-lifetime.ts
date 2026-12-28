@@ -3,7 +3,6 @@ import type { AppEnv } from "./context.ts";
 import { RequestLifetimeError, withRequestLifetime } from "../request-lifetime.ts";
 
 export const TASK_READ_DEADLINE_MS = 60_000;
-export const ADOPTION_DEADLINE_MS = 240_000;
 
 /** Called inside authenticated handlers (or the owner-only control socket).
  * Bun passes its Server as Hono's env. Per-request 0 is documented and avoids

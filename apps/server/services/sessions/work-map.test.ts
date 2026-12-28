@@ -4,9 +4,7 @@ import { testConfig } from "../../../../test-support/config.ts";
 import { createFakeAgentRuntime } from "../../../../test-support/agent-runtime.ts";
 import { createApp } from "../../app.ts";
 import { recordWorkMap, workMapProjection, assertMappedIssueDelivery } from "./work-map.ts";
-import { WorkMapInput, assertNoRemainingConsumers, WORK_MAP } from "../tasks/work-map-state.ts";
-import { inspectPreparedCleanupAuthority } from "../tasks/cleanup-lifecycle.ts";
-import { prepareTaskFinalization } from "../tasks/finalization.ts";
+import { WorkMapInput, WORK_MAP } from "../tasks/work-map-state.ts";
 import type { IssueWorkGraph } from "../../integrations/linear/session-store/source-issue/work-graph.ts";
 
 let db: TestDatabase;
@@ -33,7 +31,6 @@ test("checklist/work items share a PR without new sessions or cleanup; planned r
   const f = await fixture();
   const before = await db.prisma.runtimeSession.findMany();
   expect((await workMapProjection(f.context, f.graph)).mapping).toBeNull();
-  await assertNoRemainingConsumers(db.prisma, f.task);
   await recordWorkMap({ ...f.context, map: f.map }, f.client);
   const projection = await workMapProjection(f.context, f.graph);
   expect(projection.mapping?.deliveries).toHaveLength(1);
@@ -59,19 +56,6 @@ test("retries survive reconnect, preserve old snapshots and reject reused keys o
   expect(await db.prisma.runtimeMetadataEvent.findUnique({ where: { sequence: first.revision } })).toEqual(original);
   expect((await recordWorkMap({ ...f.context, map: f.map }, f.client)).revision).toBe(first.revision);
   expect((await workMapProjection(f.context, f.graph)).mapping?.revision).toBe(second.revision);
-});
-
-test("only explicit consumers block both initial preparation and existing-operation authority; child Done never clears them", async () => {
-  const f = await fixture();
-  const first = await recordWorkMap({ ...f.context, map: { ...f.map, remainingConsumers: [{ issueId: "verification", reason: "Needs the existing app for combined acceptance" }] } }, f.client);
-  await expect(prepareTaskFinalization({ ...f.context, requestKey: "finalize:task" })).rejects.toThrow("explicitly recorded work consumers");
-  await expect(inspectPreparedCleanupAuthority({ ...f.context, requestKey: "finalize:task" })).rejects.toThrow("explicitly recorded work consumers");
-  await assertMappedIssueDelivery(f.context, f.graph, "verification");
-  await expect(assertNoRemainingConsumers(db.prisma, f.task)).rejects.toThrow("explicitly recorded work consumers");
-  await recordWorkMap({ ...f.context, map: { ...f.map, requestKey: "finished-consumers", expectedRevision: first.revision } }, f.client);
-  await assertNoRemainingConsumers(db.prisma, f.task);
-  // Clearing a hold does not manufacture preparation, approval or effect authority.
-  await expect(inspectPreparedCleanupAuthority({ ...f.context, requestKey: "finalize:task" })).rejects.toThrow("existing preparation");
 });
 
 test("pause, primary/pin/source drift and late reparenting refuse without saving a map", async () => {

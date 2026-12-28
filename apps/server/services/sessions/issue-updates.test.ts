@@ -1,5 +1,4 @@
 import { reserveTaskPublication, taskPublicationContext } from "./task-publication.ts";
-import { recordCapabilityOutcome } from "../tasks/tooling-capability-outcome.ts";
 import { issueUpdateSource } from "./issue-update-source.ts";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -482,41 +481,6 @@ test("mapped implementation children finish through the real update flow while t
 });
 
 
-test("capability blockers publish once, preserve immutable retries and observe recovery between recurring failures", async () => {
-  const f = await fixture();
-  const record = (state: "blocked" | "resolved") => f.prisma.$transaction(tx => recordCapabilityOutcome(tx, {
-    version: 1, capability: "runtime", state, taskId: f.task.id, sessionId: f.session.id,
-    worktreePath: directory, taskToolingRevision: f.task.toolingRevision, capabilityRevision: "reviewed-release",
-  }));
-  const publication = { category: "blocker" as const, subject: { kind: "capability" as const, id: "runtime" as const }, code: "tooling-capability-unavailable" };
-  const input = { prisma: f.prisma, config: f.config, sessionId: f.session.id, evidence: [], publication };
-  await expect(publishSessionIssueUpdate({ ...input, requestKey: "invented", body: "Unavailable" }, f.client)).rejects.toThrow();
-  await record("blocked");
-  const first = await publishSessionIssueUpdate({ ...input, requestKey: "first", body: "Runtime instructions are unavailable." }, f.client);
-  await record("blocked");
-  expect((await publishSessionIssueUpdate({ ...input, requestKey: "reworded", body: "Same failure, different words." }, f.client)).commentId).toBe(first.commentId);
-  expect(f.comments.size).toBe(1);
-  await record("resolved");
-  // No publication scan between this successful resolution and the next failure.
-  await record("blocked");
-  await f.prisma.$disconnect();
-  const recurrence = await publishSessionIssueUpdate({ ...input, requestKey: "recurrence", body: "Runtime instructions are unavailable again." }, f.client);
-  expect(recurrence.commentId).not.toBe(first.commentId);
-  expect(recurrence.publication).toMatchObject({ occurrence: 2 });
-  const recovery = await publishSessionIssueUpdate({ ...input, requestKey: "first-recovery", body: "The first failure resolved.",
-    publication: { ...publication, category: "recovery", occurrence: 1 } }, f.client);
-  expect(recovery.publication).toMatchObject({ occurrence: 1, category: "recovery" });
-  expect((await publishSessionIssueUpdate({ ...input, requestKey: "first", body: "Runtime instructions are unavailable." }, f.client)).commentId).toBe(first.commentId);
-  await expect(publishSessionIssueUpdate({ ...input, requestKey: "first", body: "Changed payload" }, f.client)).rejects.toThrow("different update");
-  await expect(publishSessionIssueUpdate({ ...input, requestKey: "wrong-subject", body: "Browser failed", publication: { ...publication, subject: { kind: "capability", id: "browser" } } }, f.client)).rejects.toThrow();
-  expect(f.comments.size).toBe(3);
-  expect(await f.prisma.runtimeInstruction.count()).toBe(0);
-  expect(await f.prisma.toolingOperation.count()).toBe(0);
-  await f.prisma.remoteTask.update({ where: { id: f.task.id }, data: { issueIdentifier: "DRA-OTHER" } });
-  await expect(publishSessionIssueUpdate({ ...input, requestKey: "changed-source", body: "Old failure on another source." }, f.client)).rejects.toThrow("ownership changed");
-  expect(f.comments.size).toBe(3);
-});
-
 test("RA-25: reworded explicit and fallback reports reserve one receipt; original retry payload stays immutable", async () => {
   const f = await fixture();
   await f.prisma.runtimeInstruction.create({ data: { id: "failed-work", sessionId: f.session.id, text: "private instruction", state: "unknown" } });
@@ -573,15 +537,11 @@ test("RA-25: invented failures, foreign subjects, conflicting state/evidence, an
 });
 
 
-test("RA-25: direct SQL reservations race on one operation identity, and inspect_task supplies its real failure code", async () => {
+test("RA-25: direct SQL reservations race on one instruction identity, and inspect_task supplies its real failure code", async () => {
   const f = await fixture();
   const owner = { sessionId: f.session.id, taskId: f.task.id, repositoryId: f.session.repositoryId, machineId: f.session.machineId, connectionId: f.config.activeConnectionId, issueId: f.issue.id };
-  for (const id of ["operation-one", "operation-two"]) {
-    await f.prisma.toolingOperation.create({ data: { id, taskId: f.task.id, requestKey: id, kind: "compute.configure", repositoryId: f.session.repositoryId, sessionId: f.session.id, inputDigest: "a".repeat(64), generation: 1, releaseId: "release", protocol: 3, status: "running" } });
-    await f.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, source: `tooling-operation:${f.task.id}`, action: "tooling-operation-association", key: `outcome:${id}`, value: JSON.stringify({ operationId: id, inputDigest: "a".repeat(64), state: "refused", attemptId: `${id}:attempt` }) } });
-    await f.prisma.runtimeMetadataEvent.create({ data: { runtimeSessionId: f.session.id, source: `compute:${f.task.id}`, action: "compute-configuration-failure", key: `${id}:attempt`, value: JSON.stringify({ operationId: id, attemptId: `${id}:attempt`, code: "configuration-source-failed" }) } });
-  }
-  const publication = { category: "blocker" as const, subject: { kind: "operation" as const, id: "operation-one" }, code: "configuration-source-failed" };
+  for (const id of ["work-one", "work-two"]) await f.prisma.runtimeInstruction.create({ data: { id, sessionId: f.session.id, text: "Work", state: "unknown" } });
+  const publication = { category: "blocker" as const, subject: { kind: "instruction" as const, id: "work-one" }, code: "instruction-unknown" };
   const records = await Promise.all(["one", "two"].map(requestKey => reserveTaskPublication(f.prisma, owner, { requestKey, body: `Reporter ${requestKey}`, evidence: [], publication }, [])));
   expect(records[0]!.id).toBe(records[1]!.id);
   expect(await f.prisma.runtimeIssueUpdate.count()).toBe(1);
@@ -590,7 +550,7 @@ test("RA-25: direct SQL reservations race on one operation identity, and inspect
   expect(inspection.publicationEpisodes[0]).toMatchObject({ subject: publication.subject, code: publication.code, occurrence: 1 });
   const base = { prisma: f.prisma, config: f.config, sessionId: f.session.id, evidence: [], body: "Same failure", publication };
   const one = await publishSessionIssueUpdate({ ...base, requestKey: "report-one" }, f.client);
-  const two = await publishSessionIssueUpdate({ ...base, requestKey: "report-two", publication: { ...publication, subject: { kind: "operation", id: "operation-two" } } }, f.client);
+  const two = await publishSessionIssueUpdate({ ...base, requestKey: "report-two", publication: { ...publication, subject: { kind: "instruction", id: "work-two" } } }, f.client);
   expect(one.commentId).not.toBe(two.commentId);
   expect(f.comments.size).toBe(2);
 });

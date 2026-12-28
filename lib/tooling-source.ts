@@ -32,12 +32,3 @@ export function readToolingSource(root: string, ref: string): ToolingSource {
   if (!ObjectId.test(revision)) throw new Error("Invalid tooling revision");
   return sourceAt(root, revision);
 }
-
-/** Exact durable selection: never resolves a moving ref. The revision must
- * already be a full commit ID present in the configured source repository. */
-export function readToolingSourceAt(root: string, revision: string): ToolingSource {
-  if (!ObjectId.test(revision)) throw new Error("Selected tooling revision must be a full commit ID");
-  const resolved = git(root, ["rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`]);
-  if (resolved !== revision) throw new Error(`Selected tooling revision ${revision} is not an exact commit in ${root}`);
-  return sourceAt(root, revision);
-}

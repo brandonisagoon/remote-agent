@@ -4,9 +4,8 @@ import path from "node:path";
 import { scopedConfigFile } from "./config-scope.ts";
 
 import { z } from "zod";
-import { ComputePolicy } from "./compute-policy.ts";
 import { LinearCredentialSchema, type LinearCredential } from "./linear-auth.ts";
-import { readToolingSource, readToolingSourceAt } from "./tooling-source.ts";
+import { readToolingSource } from "./tooling-source.ts";
 import { PROVIDERS } from "./providers.ts";
 import {
   PROVIDER_IDS,
@@ -313,7 +312,6 @@ export const ServiceFileSchema = z.object({
   machine: z.object({
     id: MachineSchema,
     name: z.string().min(1),
-    compute: ComputePolicy.optional(),
     server: z.object({
       publicUrl: z.string().min(1),
       apiKey: z.string().min(1),
@@ -477,7 +475,6 @@ export interface WebhookConfig {
 }
 
 export interface ServerConfig {
-  compute?: import("./compute-policy.ts").ComputePolicy;
   routing?: RoutingConfig;
   serviceName: string;
   configFile: string;
@@ -571,21 +568,7 @@ function resolveDatabaseUrl(value: string | undefined, stateRoot: string): strin
   return `file:${absolute(file, stateRoot)}`;
 }
 
-export interface ReadConfigOptions {
-  /** Server-only durable release selections keyed by repository ID. A selected
-   * repository resolves policy from that exact commit and never consults its
-   * moving configured ref, so restart cannot silently reselect tooling. */
-  toolingRevisions?: Readonly<Record<string, string>>;
-}
-
-/** The database location without resolving any tooling source, so the server
- * can read durable selections before policy resolution. */
-export function readConfigDatabaseUrl(filePath: string = configFilePath()): string {
-  const configFile = absolute(filePath);
-  return resolveDatabaseUrl(readServiceFile(configFile).machine.server.databaseUrl, path.dirname(configFile));
-}
-
-export function readConfig(filePath: string = configFilePath(), options: ReadConfigOptions = {}): ServerConfig {
+export function readConfig(filePath: string = configFilePath()): ServerConfig {
   const configFile = absolute(filePath);
   const file = readServiceFile(configFile);
   const machine = file.machine.id;
@@ -608,9 +591,7 @@ export function readConfig(filePath: string = configFilePath(), options: ReadCon
       const toolingRoot = repository.tooling
         ? absolute(repository.tooling.root, path.dirname(configFile))
         : null;
-      const selected = options.toolingRevisions?.[id];
-      if (selected && !toolingRoot) throw new Error(`Repository ${id} has a durable tooling selection but no configured tooling source`);
-      const source = toolingRoot ? (selected ? readToolingSourceAt(toolingRoot, selected) : readToolingSource(toolingRoot, repository.tooling!.ref)) : null;
+      const source = toolingRoot ? readToolingSource(toolingRoot, repository.tooling!.ref) : null;
       const settings = source ? parseRepoConfig(source.settings) : readRepoConfig(root);
       return [id, {
         id,
@@ -732,7 +713,6 @@ export function readConfig(filePath: string = configFilePath(), options: ReadCon
 
   return {
     ...(file.routing ? { routing: file.routing } : {}),
-    ...(file.machine.compute ? { compute: file.machine.compute } : {}),
     serviceName: file.serviceName,
     configFile,
     installRoot,

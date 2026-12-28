@@ -5,9 +5,6 @@ import type { ProviderId } from "../../../../../types/runtime/index.ts";
 import type { WorkerContext, WorkerResult } from "../../../../../types/dispatcher/index.ts";
 import { deliverInstructions } from "../../../services/sessions/inbox.ts";
 import { taskForSession } from "../../../services/tasks/store.ts";
-import { getActiveToolingRelease } from "../../../services/tasks/tooling-releases.ts";
-import { verifyStoredToolingRelease } from "../../../services/tasks/tooling-release-verification.ts";
-import { ToolingReleaseManifestSchema } from "../../../services/tasks/tooling.ts";
 import { buildWorkflowSessionName } from "./launch.ts";
 
 const continuing = new Set<string>();
@@ -24,7 +21,6 @@ export async function continuePlanningSession(input: {
   /** Durable launch-intent provenance, recorded before provider changes. */
   intent?: Record<string, unknown>;
   compose?: typeof composeForPrompt;
-  verifyRelease?: typeof verifyStoredToolingRelease;
   /** The runtime owner drains the durable inbox; maintenance callers can
    * leave delivery to that owner's existing loop. */
   wakeDelivery?: () => Promise<void>;
@@ -90,29 +86,16 @@ export async function continuePlanningSession(input: {
     // them rather than replaying it on a different provider after config drift.
     const recorded = previous ? await prisma.runtimeMetadataEvent.findFirst({ where: {
       runtimeSessionId: session.id, action: "workflow-continuation", key: instructionId }, orderBy: { sequence: "asc" } }) : null;
-    const original = recorded?.value ? JSON.parse(recorded.value) as { provider?: ProviderId; model?: string | null; tooling?: { releaseId?: string; generation?: number; revision?: string } | null } : null;
+    const original = recorded?.value ? JSON.parse(recorded.value) as { provider?: ProviderId; model?: string | null; tooling?: unknown } : null;
     const provider = original?.provider ?? workflow.providerId ?? config.acp.providerId;
     const model = original ? original.model ?? null : workflow.model;
-    // A new continuation is an independent preparation boundary. A retry
-    // preserves its already-recorded prompt/provider and original task pin.
-    const selection = task && !previous ? await getActiveToolingRelease({ prisma, config, repositoryId: task.repositoryId }) : null;
-    if (selection) await (input.verifyRelease ?? verifyStoredToolingRelease)(prisma, selection.release);
-    // A saved prompt retains its original release even after activation. It
-    // still needs intact executable code before provider setup or delivery.
-    // Do not substitute the active release when that provenance is missing.
-    if (previous && original?.tooling != null) {
-      const retained = original.tooling;
-      if (!task || typeof retained.releaseId !== "string" || typeof retained.revision !== "string"
-        || !Number.isSafeInteger(retained.generation) || retained.generation! < 1) throw new Error("Prepared workflow tooling provenance is invalid");
-      const release = await prisma.toolingRelease.findUnique({ where: { id: retained.releaseId } });
-      if (!release || release.repositoryId !== task.repositoryId || release.revision !== retained.revision)
-        throw new Error("Prepared workflow tooling release is unavailable or changed");
-      await (input.verifyRelease ?? verifyStoredToolingRelease)(prisma, { ...release, manifest: ToolingReleaseManifestSchema.parse(release.manifest) });
-    }
-    const prompt = previous?.text ?? await (input.compose ?? composeForPrompt)(
+    // Earlier versions could compose the prompt from an activated tooling release. This one can't
+    // check that release, so it composes the prompt again from the task's own pinned tooling.
+    const prepared = original?.tooling == null ? previous?.text : undefined;
+    const prompt = prepared ?? await (input.compose ?? composeForPrompt)(
       session.cwd,
       input.seed({ previousWorkflowId: session.workflowId, ...(task ? { taskId: task.id, branchName: task.branchName } : {}) }),
-      provider, config.repository.skillsRoot, selection?.release.checkout ?? task?.pinnedToolingRoot ?? session.cwd,
+      provider, config.repository.skillsRoot, task?.pinnedToolingRoot ?? session.cwd,
     );
     // Recheck after composition, which may take time. The reservation blocks
     // inbox delivery during the following asynchronous provider operations.
@@ -120,10 +103,10 @@ export async function continuePlanningSession(input: {
     await prisma.$transaction(async (tx) => {
       await tx.runtimeInstruction.upsert({ where: { id: instructionId },
         create: { id: instructionId, sessionId: session.id, text: prompt, state: "preparing" },
-        update: { state: "preparing", detail: null },
+        update: { text: prompt, state: "preparing", detail: null },
       });
       if (!recorded) await tx.runtimeMetadataEvent.create({ data: { runtimeSessionId: session.id, action: "workflow-continuation", key: instructionId,
-        value: JSON.stringify({ provider, model, previousWorkflowId: session.workflowId, workflowId: workflow.id, intent: input.intent ?? null, tooling: selection ? { releaseId: selection.release.id, generation: selection.generation, revision: selection.release.revision } : null }), source: `worker:${context.runId}` } });
+        value: JSON.stringify({ provider, model, previousWorkflowId: session.workflowId, workflowId: workflow.id, intent: input.intent ?? null }), source: `worker:${context.runId}` } });
     });
     reserved = true;
     if (session.agentCommand !== provider) {

@@ -72,11 +72,9 @@ export async function toolingSelectionCheck(config: ServerConfig): Promise<Check
   const identity = { id: "tooling-selection", label: "Active tooling releases" };
   try {
     const { selections } = await readToolingDeploymentState(config.databaseUrl);
-    if (!selections.length) return { ...identity, status: "ok", detail: "No durable tooling activation; configured tooling remains the legacy source" };
-    const changed = selections.filter(selection => config.repositories[selection.repositoryId]?.tooling?.revision !== selection.revision);
-    if (changed.length) return { ...identity, status: "warn", detail: changed.map(selection => `${selection.repositoryId}: active generation ${selection.generation} uses ${selection.revision}; configured ref differs`).join("; "),
-      remedy: "Inspect active release receipts. Changing tooling.ref does not replace the durable selection; use the supported activation path." };
-    return { ...identity, status: "ok", detail: selections.map(selection => `${selection.repositoryId}: generation ${selection.generation}`).join("; ") };
+    if (!selections.length) return { ...identity, status: "ok", detail: "None" };
+    return { ...identity, status: "fail", detail: selections.map(selection => `${selection.repositoryId}: generation ${selection.generation} at ${selection.revision}`).join("; "),
+      remedy: "This version uses each repository's tooling.ref and ignores activated tooling releases. Run this database with the version that activated them." };
   } catch (error) {
     return { ...identity, status: "fail", detail: error instanceof Error ? error.message : String(error), remedy: "Inspect tooling selection records before deployment; do not reset the database or task pins." };
   }

@@ -63,7 +63,7 @@ describe("remote-agent MCP server", () => {
         expect((init.result as { serverInfo: { name: string } }).serverInfo.name).toBe("remote-agent");
         const list = await rpc({ method: "tools/list" });
         const names = (list.result as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
-        expect(names).toEqual(["read_reply_context", "reply_to_source", "read_work_graph", "record_work_map", "publish_child_issue_update", "read_source_issue", "download_source_attachment", "ask_question", "inspect_task", "resolve_tooling_capability", "request_update", "report_task", "register_resource", "publish_plan", "publish_issue_update", "delegate_session", "inspect_delegates", "instruct_delegate", "register_thread"]);
+        expect(names).toEqual(["read_reply_context", "reply_to_source", "read_work_graph", "record_work_map", "publish_child_issue_update", "read_source_issue", "download_source_attachment", "ask_question", "inspect_task", "request_update", "report_task", "register_resource", "publish_plan", "publish_issue_update", "delegate_session", "inspect_delegates", "instruct_delegate", "register_thread"]);
         const call = await rpc({
           method: "tools/call",
           params: { name: "delegate_session", arguments: { prompt: "Research auth", name: "research" } },
@@ -141,20 +141,6 @@ describe("remote-agent MCP server", () => {
         expect(result.content[0]!.text).toContain("session is closed");
       },
     );
-  });
-
-  test("named capability resolution fixes the caller and never forwards arbitrary source paths", async () => {
-    await withServer(async (request) => {
-      expect(new URL(request.url).pathname).toBe("/api/sessions/session-7/tooling-capability");
-      expect(request.method).toBe("POST");
-      expect(await request.json()).toEqual({ capability: "development-credentials" });
-      return Response.json({ receipt: { contract: "remote-agent.tooling-capability/v1", capability: "development-credentials", adapter: "/immutable/src/credentials-backup.ts" }, instructions: "Inspect names; verify integrity; export task-required keys only." });
-    }, async (rpc) => {
-      const call = await rpc({ method: "tools/call", params: { name: "resolve_tooling_capability", arguments: {
-        capability: "development-credentials", sessionId: "someone-else", adapter: "/tmp/untrusted.ts", revision: "latest",
-      } } });
-      expect(JSON.parse((call.result as { content: Array<{ text: string }> }).content[0]!.text).receipt.capability).toBe("development-credentials");
-    });
   });
 
   test("attachment downloads bind to the caller's session and expose only a local receipt", async () => {
