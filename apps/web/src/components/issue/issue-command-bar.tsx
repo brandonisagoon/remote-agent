@@ -49,7 +49,7 @@ export function IssueCommandBar(params: IssueParams) {
             {data && (running || state === "new" || failed) && (
               <CommandItem value="start" keywords={["work", "try again"]} onSelect={() => !running && start.startIssue()}>
                 {running ? spinner : failed ? <RotateCw /> : <Play />}
-                <span aria-live="polite">{running ? (step ?? "Starting…") : failed ? "Try again" : "Start work"}</span>
+                <span aria-live="polite">{running ? (step ?? "Starting…") : failed ? "Try Again" : "Start Work"}</span>
               </CommandItem>
             )}
             {!running && links.map(({ label, url }) => (
@@ -60,9 +60,9 @@ export function IssueCommandBar(params: IssueParams) {
               </CommandItem>
             ))}
             {state === "ready" && data?.hasApp && (
-              <CommandItem value="Open preview" keywords={["app", "run", "dev server"]} onSelect={() => !app.isPending && app.openApp()}>
+              <CommandItem value="Open Local Preview" keywords={["app", "run", "dev server"]} onSelect={() => !app.isPending && app.openApp()}>
                 {app.isPending ? spinner : <Play />}
-                {app.isPending ? "Starting the preview…" : "Open preview"}
+                {app.isPending ? "Starting the local preview…" : "Open Local Preview"}
               </CommandItem>
             )}
             {data && (
