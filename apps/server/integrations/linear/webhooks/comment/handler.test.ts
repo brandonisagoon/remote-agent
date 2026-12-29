@@ -11,13 +11,16 @@ import { registerThread } from "../../../../services/sessions/threads.ts";
 import * as dispatcher from "../../../../services/dispatcher/index.ts";
 import * as graphs from "../../session-store/source-issue/work-graph.ts";
 import * as issueReads from "../../session-store/source-issue/read.ts";
+import * as commentReads from "../../comment-context.ts";
 import * as inbox from "../../../../services/sessions/inbox.ts";
 import { handleCommentWebhook } from "./handler.ts";
+import type { WorkflowConfig } from "../../../../../../lib/config.ts";
 import type { LinearCommentWebhook } from "../../webhook-types/comment.ts";
 
 let db: TestDatabase;
 let dispatch: ReturnType<typeof spyOn<typeof dispatcher, "dispatchEvent">>;
 let graph: ReturnType<typeof spyOn<typeof graphs, "getIssueWorkGraph">>;
+let commentRead: ReturnType<typeof spyOn<typeof commentReads, "readDeliveryComment">>;
 let parentRead: ReturnType<typeof spyOn<typeof issueReads, "getSourceIssueParent">>;
 const config = testConfig();
 config.webhooks[config.activeWebhookId]!.repositoryRouting[config.activeRepositoryId] = { when: [{ "linear.userId": ["owner"] }] };
@@ -26,13 +29,14 @@ beforeEach(async () => {
   db = await createTestDatabase();
   runtime = createFakeAgentRuntime();
   dispatch = spyOn(dispatcher, "dispatchEvent").mockResolvedValue();
+  commentRead = spyOn(commentReads, "readDeliveryComment").mockResolvedValue(null);
   parentRead = spyOn(issueReads, "getSourceIssueParent").mockResolvedValue(null);
   graph = spyOn(graphs, "getIssueWorkGraph").mockResolvedValue({ id: "issue", identifier: "DRA-28", states: [], children: [{
     id: "child-issue", identifier: "DRA-29", title: "Child scope", url: "https://linear.app/issue/DRA-29", completedAt: null,
     state: { id: "todo", name: "Todo", type: "unstarted" }, parent: { id: "issue", identifier: "DRA-28" }, blockedBy: [], blocks: [],
   }] });
 });
-afterEach(async () => { dispatch.mockRestore(); graph.mockRestore(); parentRead.mockRestore(); await db.cleanup(); });
+afterEach(async () => { dispatch.mockRestore(); graph.mockRestore(); parentRead.mockRestore(); commentRead.mockRestore(); await db.cleanup(); });
 
 function comment(overrides: Partial<LinearCommentWebhook["data"]> = {}): LinearCommentWebhook {
   return { type: "Comment", action: "create", webhookTimestamp: Date.now(), data: {
@@ -149,6 +153,56 @@ test("registered questions still route while an unconfigured mention has no spec
   await receive(comment({ id: "mention", body: "@cubic-agent continue" }), "mention");
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(await db.prisma.runtimeInstruction.count()).toBe(0);
+});
+
+/** The repository takes new comments on issues that a session works on. */
+function linkedIssuesConfig() {
+  const scoped = testConfig();
+  (scoped.repository.workflows as Record<string, WorkflowConfig>).comments = {
+    id: "comments", connectionId: null, on: "comment.created", when: [{ "comment.action": ["create"], "issue.hasSession": ["true"] }],
+    skill: { skillset: "", flags: [] }, deliver: "queue-session", providerId: null, model: null, plan: null,
+  };
+  return scoped;
+}
+async function linkedSession(key = "linked") {
+  const session = await beginRuntimeSession(db.prisma, { sessionKey: key, agent: "delta", cwd: `/tmp/${key}`, repositoryId: config.activeRepositoryId, machineId: config.machine, role: "primary" });
+  await db.prisma.runtimeSessionResourceLink.create({ data: { runtimeSessionId: session.id, provider: "linear", connectionId: config.activeConnectionId, resourceType: "issue-identifier", relationship: "handles", externalId: "DRA-28" } });
+  return session;
+}
+function app(type: string) {
+  commentRead.mockResolvedValue({ id: "comment", body: "", parentId: null, user: { id: "owner" }, sourceActor: { type }, issue: null, documentContent: null });
+}
+
+test("a new comment goes straight to the session linked to its issue", async () => {
+  const session = await linkedSession();
+  expect(await receive(comment(), "new", linkedIssuesConfig())).toMatchObject({ kind: "accepted" });
+  expect(dispatch.mock.calls[0]?.[0].event).toMatchObject({ routedSessionId: session.id });
+});
+
+test("issue.hasSession leaves out issues that no open session works on", async () => {
+  expect(await receive(comment(), "none", linkedIssuesConfig())).toEqual({ kind: "ignored", reason: "no_comment_workflow" });
+  const session = await linkedSession();
+  await db.prisma.runtimeSession.update({ where: { id: session.id }, data: { status: "closed", closedAt: new Date() } });
+  expect(await receive(comment({ id: "later" }), "closed", linkedIssuesConfig())).toEqual({ kind: "ignored", reason: "no_comment_workflow" });
+  expect(await db.prisma.runtimeSourceMessage.count()).toBe(0);
+  expect(commentRead).not.toHaveBeenCalled();
+});
+
+test("the router still picks between several sessions of an issue", async () => {
+  await linkedSession("one"); await linkedSession("two");
+  expect(await receive(comment(), "several", linkedIssuesConfig())).toMatchObject({ kind: "accepted" });
+  expect(dispatch.mock.calls[0]?.[0].event).not.toHaveProperty("routedSessionId");
+});
+
+test("comments an agent posted through Linear's MCP aren't sent back, even in a registered thread", async () => {
+  const session = await linkedSession();
+  await registerThread(db.prisma, { provider: "linear", connectionId: config.activeConnectionId, runtimeSessionId: session.id, threadRootCommentId: "root", relationship: "thread" });
+  app("oauthClient");
+  expect(await receive(comment(), "top", linkedIssuesConfig())).toEqual({ kind: "ignored", reason: "posted_by_app" });
+  expect(await receive(comment({ id: "reply", parentId: "root" }), "reply", linkedIssuesConfig())).toEqual({ kind: "ignored", reason: "posted_by_app" });
+  expect(dispatch).not.toHaveBeenCalled();
+  app("integration");
+  expect(await receive(comment({ id: "slack" }), "slack", linkedIssuesConfig())).toMatchObject({ kind: "accepted" });
 });
 
 test("managed source question replies and mentions share the durable owner inbox", async () => {

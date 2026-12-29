@@ -54,6 +54,16 @@ async function sourcePrimary(prisma: PrismaClient, config: ServerConfig, identif
     reason: candidates.length > 1 ? "ambiguous_source_primary" : tasks.length ? "source_primary_unavailable" : null };
 }
 
+/** Whether an open session works on the issue, and its ID. No ID if there are several: the router picks from those. */
+async function linkedSession(prisma: PrismaClient, config: ServerConfig, identifier: string) {
+  const sessions = await prisma.runtimeSession.findMany({ take: 2, where: {
+    role: "primary", status: { not: "closed" }, closedAt: null, repositoryId: config.activeRepositoryId, machineId: config.machine,
+    resourceLinks: { some: { provider: "linear", connectionId: config.activeConnectionId,
+      resourceType: "issue-identifier", relationship: "handles", externalId: identifier, endedAt: null } },
+  } });
+  return { exists: sessions.length > 0, id: sessions.length === 1 ? sessions[0]!.id : null };
+}
+
 async function childPrimary(prisma: PrismaClient, config: ServerConfig, identifier: string) {
   const links = await prisma.runtimeSessionResourceLink.findMany({ where: {
     provider: "linear", connectionId: config.activeConnectionId, resourceType: "issue-identifier",
@@ -196,9 +206,10 @@ export async function handleCommentWebhook(input: {
   }
   const authorId = data.userId ?? data.user?.id ?? null;
   const selfAuthored = authorId === config.agentUserId;
+  const linked = !selfAuthored && data.issue ? await linkedSession(prisma, config, data.issue.identifier) : null;
   const commentWorkflows = matchWorkflows({ config, on: "comment.created", fields: {
     "comment.action": webhook.action, "comment.authorId": authorId ?? undefined,
-    "issue.identifier": data.issue?.identifier,
+    "issue.identifier": data.issue?.identifier, "issue.hasSession": String(linked?.exists ?? false),
   } }).filter((workflow) => workflow.deliver === "queue-session");
   // Registered threads are conversations: replies deliver without a mention,
   // like replying to a person. Linear threads are single-level, so
@@ -259,12 +270,17 @@ export async function handleCommentWebhook(input: {
       }
     } else childRoutingFailure = ownership.reason;
   }
-  const accepted = !selfAuthored && Boolean(authorId) && !childRoutingFailure && !ownerRoutingFailure && (commentWorkflows.length > 0 || registration !== null || input.configuredControl === true);
+  const wanted = !selfAuthored && Boolean(authorId) && !childRoutingFailure && !ownerRoutingFailure && (commentWorkflows.length > 0 || registration !== null || input.configuredControl === true);
+  // An agent that comments through Linear's MCP does so as its user, and would be sent its own comment.
+  const postedByApp = wanted && (await readDeliveryComment(config.linearApiKey, data.id))?.sourceActor?.type === "oauthClient";
+  const accepted = wanted && !postedByApp;
   const detail = selfAuthored
     ? "self_authored"
-    : accepted
-      ? null
-      : childRoutingFailure ?? ownerRoutingFailure ?? "no_comment_workflow";
+    : postedByApp
+      ? "posted_by_app"
+      : accepted
+        ? null
+        : childRoutingFailure ?? ownerRoutingFailure ?? "no_comment_workflow";
   const recorded = await prisma.$transaction(async (tx) => {
   let receipt = await createWebhookReceipt(tx as PrismaClient, {
     webhookId: config.activeWebhookId,
@@ -310,7 +326,9 @@ export async function handleCommentWebhook(input: {
             routedSessionId: registration.runtimeSessionId,
             threadRelationship: registration.relationship,
           }
-        : {}),
+        : linked?.id
+          ? { routedSessionId: linked.id }
+          : {}),
     },
   });
   return {
