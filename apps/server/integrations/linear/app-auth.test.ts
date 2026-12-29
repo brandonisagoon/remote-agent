@@ -15,7 +15,7 @@ test("app grants are shared, renewed before expiry, and isolated by credentials"
     expect(init.redirect).toBe("error");
     const params = init.body as URLSearchParams;
     expect(params.get("grant_type")).toBe("client_credentials");
-    expect(params.get("scope")).toBe("read,write");
+    expect(params.get("scope")).toBe("read,write,app:mentionable");
     return Response.json({ access_token: `token-${++grants}`, token_type: "Bearer", expires_in: 3600 });
   }, () => now);
   expect(await auth.authorization("personal-key")).toBe("personal-key");

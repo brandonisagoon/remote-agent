@@ -290,3 +290,38 @@ describe("createCommentWorker", () => {
     );
   });
 });
+
+describe("a comment that starts a thread", () => {
+  const start = { ...event(null), startsThread: true };
+
+  test("is sent to it, and answered with its link", async () => {
+    const replies: unknown[] = [];
+    let sent: ForwardMessageOptions | undefined;
+    const worker = createCommentWorker({
+      startThread: async ({ issue, onStarted }) => { await onStarted("t1"); return { sessionId: `session of ${issue}`, opening: "Go ahead.\n\n" }; },
+      reply: async (_key, input) => { replies.push(input); return { id: "reply" }; },
+      fetchContext: async () => ({ sourceIssueIdentifier: null, quotedText: null, parentBody: null, parentAuthor: null }),
+      forward: async (options) => { sent = options; return { ...delivered(), targetResourceId: null }; },
+    });
+    expect(await worker.execute(start, context())).toMatchObject({ status: "delivered" });
+    expect(sent!.message).toBe("Go ahead.\n\n[Linear CUBE-2827 — Brandon] @agent execute the combined plan");
+    const candidates = [{ agentIssueIdentifier: "AGENT-1", runtime: { runtimeSessionId: "session of CUBE-2827" } }] as never;
+    expect(await sent!.selectSession!(sent!.config, { candidates } as never)).toMatchObject({ targetResourceId: "AGENT-1" });
+    expect(replies).toEqual([{ issueId: "issue-1", parentId: "source-comment", body: expect.stringContaining("delta://thread/t1") }]);
+  });
+
+  test("says why when it can't", async () => {
+    const updates: any[] = [];
+    const worker = createCommentWorker({
+      startThread: async () => { throw new Error("Delta is signed out. Bearer abc.def"); },
+      fetchContext: async () => ({ sourceIssueIdentifier: null, quotedText: null, parentBody: null, parentAuthor: null }),
+      forward: async () => { throw new Error("nothing to forward"); },
+    });
+    const prisma = { runtimeSourceMessage: { updateMany: async (update: unknown) => void updates.push(update) } } as unknown as PrismaClient;
+    expect(await worker.execute({ ...start, sourceMessageId: "source" }, { ...context(), prisma })).toMatchObject({ status: "failed" });
+    const { state, replyBody } = updates[0].data;
+    expect(state).toBe("unrouted");
+    expect(replyBody).toContain("Delta is signed out");
+    expect(replyBody).not.toContain("abc.def");
+  });
+});

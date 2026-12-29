@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type { IssueAction, IssueParams } from "../../contracts.ts";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
 import { scopeConfig, type LinearConnectionConfig, type ServerConfig } from "../../../../lib/config.ts";
@@ -11,6 +13,7 @@ export interface IssueAgent {
   sessionId: string;
   /** Null if another provider has the issue. */
   threadId: string | null;
+  cwd: string;
   /** It was given something to do, here or in the Delta app. */
   started: boolean;
 }
@@ -38,8 +41,11 @@ export async function findIssueAgent(prisma: PrismaClient, config: ServerConfig,
   const threadId = session.resourceLinks[0]?.externalId ?? null;
   const started = await prisma.runtimeInstruction.count({ where: { sessionId: session.id } }) > 0
     || await prisma.runtimeLifecycleEvent.count({ where: { runtimeSessionId: session.id } }) > 0;
-  return { sessionId: session.id, threadId, started };
+  return { sessionId: session.id, threadId, cwd: session.cwd, started };
 }
+
+/** False for one that a mention started. That one only looked into the issue, and setting the issue up doesn't move it. */
+export const worksIn = (agent: IssueAgent, workspace: IssueWorkspace | null) => workspace !== null && agent.cwd === path.resolve(workspace.path);
 
 /** Does the part of `action` that comes after the setup. Safe to repeat: an issue has one thread, and its agent is started once. */
 export async function runIssueAction({ prisma, config, runtime, repositoryId, issue, title, action, workspace }: IssueParams & {
@@ -48,8 +54,9 @@ export async function runIssueAction({ prisma, config, runtime, repositoryId, is
   if (action === "set_up") return;
   const connection = issueConnection(config, repositoryId);
   if (!connection || !canUseDelta(config, repositoryId)) throw new Error("Delta isn't one of this server's providers, or no connection has this repository");
-  const agent = await findIssueAgent(prisma, config, { repositoryId, issue });
-  if (agent && !agent.threadId) throw new Error(`${issue} is already being worked on outside Delta, in session ${agent.sessionId}`);
+  const found = await findIssueAgent(prisma, config, { repositoryId, issue });
+  if (found && !found.threadId) throw new Error(`${issue} is already being worked on outside Delta, in session ${found.sessionId}`);
+  const agent = found && worksIn(found, workspace) ? found : null;
   if (agent && (agent.started || action === "create_thread")) return;
 
   const { path: cwd, branch, prompt } = workspace;
@@ -64,7 +71,7 @@ export async function runIssueAction({ prisma, config, runtime, repositoryId, is
   try {
     ({ sessionId } = await linkSession({
       prisma, runtime, config: scopeConfig(config, { connectionId: connection.id, repositoryId }),
-      issue, threadId, worktreePath: cwd, branch, replace: Boolean(agent),
+      issue, threadId, worktreePath: cwd, branch, replace: Boolean(found),
     }));
   } catch (error) {
     await archiveDeltaThread(config, threadId);

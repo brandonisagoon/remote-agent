@@ -12,6 +12,7 @@ import { createPrismaClient } from "../../prisma.ts";
 import { createApp } from "../../app.ts";
 import { StartIssueResponseSchema } from "../../contracts.ts";
 import { stopRepositoryCommands } from "../launches/repository-command.ts";
+import { startIssueThread } from "./thread.ts";
 import { getAppLink, startIssueOpenings, type IssueRepository } from "./index.ts";
 
 const fake = (command: string) => [process.execPath, path.join(repoRoot(), "test-support", "fake-issue-command.ts"), command];
@@ -334,6 +335,56 @@ describe("in Delta", () => {
       await issue.start("create_thread");
       expect((await eventually(issue.call, "failed")).opening.error).toContain("Delta didn't upload the thread");
       expect(calls("thread archive main-thread")).toHaveLength(1);
+    });
+  });
+
+  describe("when the agent is mentioned", () => {
+    const mention = ({ config }: ReturnType<typeof setup>, started: string[] = []) =>
+      startIssueThread({ prisma: db.prisma, config, runtime: fakeRuntime(), issue: "ART-1", onStarted: async (threadId) => void started.push(threadId) });
+    const thread = async () => (await db.prisma.runtimeSession.findMany({ where: { closedAt: null }, include: { resourceLinks: { where: { provider: "delta" } } } })).map((session) => session.resourceLinks[0]!.externalId);
+
+    test("the issue gets one thread with its own files, and isn't set up", async () => {
+      const issue = setup();
+      const started: string[] = [];
+      const [first, second] = await Promise.all([mention(issue, started), mention(issue, started)]);
+      expect(first).toEqual(second);
+      expect(first.opening).toBe("Look into ART-1\n\n");
+      expect((await mention(issue, started)).sessionId).toBe(first.sessionId);
+      expect(started).toEqual(["main-thread"]);
+      expect(calls("worktree create")).toEqual([["worktree", "create", realpathSync(folder)]]);
+      expect(runs()).toEqual([]);
+      expect((await issue.call("GET")).body).toMatchObject({ issue: { state: "new" }, canStartAgent: true, agentStarted: false, apps: [{ url: null }, { url: null }] });
+    });
+
+    test("the template's agent already has the prompt", async () => {
+      const issue = setup();
+      Object.assign(issue.config, { deltaTemplate: { thread: "template-thread", email: "me@example.com" } });
+      expect((await mention(issue)).opening).toBe("Go ahead.\n\n");
+      expect(calls("thread create --title")[0]![3]).toStartWith("--prompt=Look into ART-1\n\nDon't start yet.");
+    });
+
+    test("starting the issue afterwards makes its own thread, and keeps the first one in Delta", async () => {
+      const issue = setup();
+      // The issue is worked on in another folder than the checkout.
+      const workspace = path.join(folder, "workspace");
+      mkdirSync(workspace);
+      Bun.spawnSync(["git", "init", "-q", "-b", "fix"], { cwd: workspace });
+      await mention(issue);
+      writeFileSync(path.join(folder, "workspace-path"), workspace);
+      await issue.start("start_agent");
+      await done(issue);
+      expect(await thread()).toEqual(["main-thread-2"]);
+      expect((await instructions()).map(({ text }) => text)).toEqual(["Work on ART-1"]);
+      expect(calls("thread archive")).toEqual([]);
+    });
+
+    test("a thread that can't be started says why, and can be tried again", async () => {
+      const issue = setup();
+      writeFileSync(path.join(delta(), "signed-out"), "");
+      expect(await mention(issue).catch(({ message }) => message)).toContain("Delta is signed out");
+      rmSync(path.join(delta(), "signed-out"));
+      await mention(issue);
+      expect(await thread()).toEqual(["main-thread"]);
     });
   });
 

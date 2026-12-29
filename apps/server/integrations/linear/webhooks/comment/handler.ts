@@ -17,7 +17,7 @@ import { matchWorkflows } from "../../../../workflows/match.ts";
 import { recordSourceMessage, sourceMessageId, type SourceMessageInput } from "../../../../services/sessions/source-messages.ts";
 import { commentChange } from "../change.ts";
 import { readNativeReportOrigin } from "../../../../services/sessions/native-report-origin.ts";
-import { readDeliveryComment } from "../../comment-context.ts";
+import { mentionsUser, readDeliveryComment } from "../../comment-context.ts";
 
 function messageSource(config: ServerConfig, webhook: LinearCommentWebhook) {
   const data = webhook.data;
@@ -207,10 +207,16 @@ export async function handleCommentWebhook(input: {
   const authorId = data.userId ?? data.user?.id ?? null;
   const selfAuthored = authorId === config.agentUserId;
   const linked = !selfAuthored && data.issue ? await linkedSession(prisma, config, data.issue.identifier) : null;
-  const commentWorkflows = matchWorkflows({ config, on: "comment.created", fields: {
+  // Reading the comment is only worth it if a mention would do something.
+  const mayStart = !selfAuthored && Boolean(data.issue) && !linked?.exists
+    && Object.values(config.repository.workflows).some(({ deliver }) => deliver === "start-thread");
+  const comment = mayStart ? await readDeliveryComment(config.linearApiKey, data.id) : null;
+  const matched = matchWorkflows({ config, on: "comment.created", fields: {
     "comment.action": webhook.action, "comment.authorId": authorId ?? undefined,
+    "comment.mentionsAgent": String(Boolean(config.agentUserId) && mentionsUser(comment?.bodyData, config.agentUserId!)),
     "issue.identifier": data.issue?.identifier, "issue.hasSession": String(linked?.exists ?? false),
-  } }).filter((workflow) => workflow.deliver === "queue-session");
+  } });
+  const commentWorkflows = matched.filter(({ deliver }) => deliver === "queue-session" || (mayStart && deliver === "start-thread"));
   // Registered threads are conversations: replies deliver without a mention,
   // like replying to a person. Linear threads are single-level, so
   // parentId ?? id is the thread root.
@@ -272,7 +278,7 @@ export async function handleCommentWebhook(input: {
   }
   const wanted = !selfAuthored && Boolean(authorId) && !childRoutingFailure && !ownerRoutingFailure && (commentWorkflows.length > 0 || registration !== null || input.configuredControl === true);
   // An agent that comments through Linear's MCP does so as its user, and would be sent its own comment.
-  const postedByApp = wanted && (await readDeliveryComment(config.linearApiKey, data.id))?.sourceActor?.type === "oauthClient";
+  const postedByApp = wanted && (comment ?? await readDeliveryComment(config.linearApiKey, data.id))?.sourceActor?.type === "oauthClient";
   const accepted = wanted && !postedByApp;
   const detail = selfAuthored
     ? "self_authored"
@@ -333,7 +339,9 @@ export async function handleCommentWebhook(input: {
           }
         : linked?.id
           ? { routedSessionId: linked.id }
-          : {}),
+          : commentWorkflows.some(({ deliver }) => deliver === "start-thread")
+            ? { startsThread: true }
+            : {}),
     },
   });
   return {

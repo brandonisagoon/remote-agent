@@ -3,6 +3,7 @@ import path from "node:path";
 import { IssueOpeningStepSchema, IssueResponseSchema, WebUrlSchema, type IssueOpeningStep } from "@remote-agent/shared-types";
 import { z } from "zod";
 
+import type { IssueCommands } from "../../../../lib/config.ts";
 import { redactCredentials } from "../../../../lib/redact.ts";
 import { readRepositoryCommand, RepositoryCommandError } from "../launches/repository-command.ts";
 
@@ -16,6 +17,8 @@ export const IssueStatusOutputSchema = IssueResponseSchema.pick({ title: true, s
     /** What an agent is told to start with. */
     prompt: z.string().min(1).max(8000),
   }).nullable(),
+  /** What an agent is told that starts without a workspace, because somebody mentioned it on the issue. */
+  threadPrompt: z.string().min(1).max(8000).nullish(),
 });
 export type IssueWorkspace = NonNullable<z.infer<typeof IssueStatusOutputSchema>["workspace"]>;
 /** What a repository's `issues.app` prints last. */
@@ -59,3 +62,8 @@ export async function askIssueCommand<T>(schema: z.ZodType<T>, command: string[]
   }
   return parsed.data;
 }
+
+const STATUS_TIMEOUT_MS = 30_000;
+
+export const askIssueStatus = ({ status }: IssueCommands, cwd: string, issue: string) =>
+  askIssueCommand(IssueStatusOutputSchema, [...status, issue], { cwd, timeoutMs: STATUS_TIMEOUT_MS });

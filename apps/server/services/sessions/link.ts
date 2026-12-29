@@ -25,7 +25,8 @@ export interface LinkSessionInput {
   issue: string;
   threadId: string;
   worktreePath: string;
-  branch: string;
+  /** Checked if given. */
+  branch?: string;
   replace: boolean;
 }
 
@@ -41,7 +42,7 @@ export function linkSession(input: LinkSessionInput): Promise<{ sessionId: strin
 
 async function link({ prisma, config, runtime, issue, threadId, worktreePath, branch, replace }: LinkSessionInput) {
   const cwd = path.resolve(worktreePath);
-  await assertBranch(cwd, branch);
+  if (branch) await assertBranch(cwd, branch);
 
   const issueLink = {
     provider: "linear",

@@ -1,7 +1,8 @@
 # Comment delivery
 
 Ordinary comments are conversation input. An @mention does not grant authority
-or create a separate delivery path. Registered threads and managed source/child
+or create a separate delivery path. It can only start a thread, where the
+repository [asks for that](#mentions). Registered threads and managed source/child
 issues retain their existing owner. A new, unowned thread enters the semantic
 router only when a configured comment workflow permits it. No eligible owner or
 an ambiguous owner produces an in-thread explanation rather than a new task.
@@ -60,6 +61,38 @@ deduplication, reply receipts and lifecycle projection. Integration adapters own
 Linear reads/writes; the generic runtime does not interpret emoji. ACP transports
 execution and lifecycle identity. The desktop edits these schema fields using
 the existing explicit save/revert draft.
+
+## Mentions
+
+A `start-thread` workflow starts a Delta thread when the agent is mentioned on
+an issue that no open session works on:
+
+```json
+{
+  "workflows": {
+    "mentions": {
+      "on": "comment.created",
+      "when": [{ "comment.action": ["create"], "comment.mentionsAgent": ["true"] }],
+      "deliver": "start-thread"
+    }
+  }
+}
+```
+
+The issue isn't set up for this: the thread gets its own copy of the checkout's
+commit, and is told the `threadPrompt` that `issues.status` printed
+([web app](web-app.md#the-repositorys-commands)). The comment is then delivered
+to it like any other, so the answer is a reply to the comment. If the thread
+can't be started, the reply says why. Later comments on the issue go to the
+thread if a `queue-session` workflow takes them.
+
+Opening the issue in the web app afterwards sets it up and gives it a new
+thread. That one takes over the issue's comments. The first stays in Delta.
+
+Linear only offers an app in its mention menu once the app has the
+`app:mentionable` scope, which the server asks for by itself. This needs the
+connection's `apiKey` to be an app's credentials, and `agentUserId` to be that
+app's user. A mention is recognized by that ID, not by name.
 
 ## Reactions
 

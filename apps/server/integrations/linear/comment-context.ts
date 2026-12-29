@@ -4,10 +4,24 @@ import { linearGraphql } from "./client.ts";
 /** Canonical source for comment controls and document-anchored comments. */
 export async function readDeliveryComment(credential: LinearCredential, id: string) {
   type Issue = { id: string; identifier: string; title?: string };
-  const data = await linearGraphql<{ comment: { id: string; body: string; parentId: string | null;
+  const data = await linearGraphql<{ comment: { id: string; body: string; bodyData?: string; parentId: string | null;
     createdAt?: string; updatedAt?: string; editedAt?: string | null; user: { id: string } | null; sourceActor: { type: string } | null; issue: Issue | null; documentContent: { issue: Issue | null } | null } | null }>(credential,
-    "query DeliveryComment($id: String!) { comment(id: $id) { id body parentId createdAt updatedAt editedAt user { id } sourceActor { type } issue { id identifier title } documentContent { issue { id identifier title } } } }", { id });
+    "query DeliveryComment($id: String!) { comment(id: $id) { id body bodyData parentId createdAt updatedAt editedAt user { id } sourceActor { type } issue { id identifier title } documentContent { issue { id identifier title } } } }", { id });
   return data.comment ? { ...data.comment, issue: data.comment.issue ?? data.comment.documentContent?.issue ?? null } : null;
+}
+
+/** Whether a comment mentions the user. Linear's Markdown only has a link with the user's current name. */
+export function mentionsUser(bodyData: string | undefined, userId: string): boolean {
+  const has = (node: unknown): boolean => {
+    if (!node || typeof node !== "object") return false;
+    const { type, attrs, content } = node as { type?: string; attrs?: { id?: string }; content?: unknown };
+    return (type === "suggestion_userMentions" && attrs?.id === userId) || (Array.isArray(content) && content.some(has));
+  };
+  try {
+    return has(JSON.parse(bodyData ?? "null"));
+  } catch {
+    return false;
+  }
 }
 
 const COMMENT_CONTEXT = `

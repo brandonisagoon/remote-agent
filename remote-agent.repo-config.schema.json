@@ -196,6 +196,7 @@
               "start-session",
               "message-session",
               "queue-session",
+              "start-thread",
               "steer-session"
             ]
           },
