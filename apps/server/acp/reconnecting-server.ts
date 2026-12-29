@@ -19,9 +19,9 @@ interface OpenPrompt {
   cancelled: boolean;
 }
 
-/** One server's ACP socket, which it reconnects to when that server restarts. A request that was cut off is
+/** The server's ACP socket, which it reconnects to when the server restarts. A request that was cut off is
  * sent again, and the server recognizes a prompt or a new session it already has. */
-export class ReconnectingServer {
+export class ReconnectingServer implements acp.Agent {
   private client!: acp.AgentSideConnection;
   private connection!: acp.ClientSideConnection;
   private reconnecting = false;
@@ -35,7 +35,7 @@ export class ReconnectingServer {
   /** History being replayed, by session. It's passed on once complete, so that a retry can't show half of it twice. */
   private readonly loading = new Map<string, acp.SessionNotification[]>();
 
-  constructor(private readonly name: string, private readonly socketPath: string) {}
+  constructor(private readonly socketPath: string) {}
 
   /** Throws if the server isn't running. */
   async connect(): Promise<void> {
@@ -126,7 +126,7 @@ export class ReconnectingServer {
       return await Promise.race([
         this.available,
         sleep(GIVE_UP_MS, undefined, { signal: AbortSignal.any([waited.signal, this.stopped.signal]) }).then(() => {
-          throw new Error(`Remote Agent (${this.name}) hasn't come back. Check that it's running, then try again.`);
+          throw new Error(`Remote Agent hasn't come back. Check that it's running, then try again.`);
         }),
       ]);
     } finally { waited.abort(); }
@@ -143,7 +143,7 @@ export class ReconnectingServer {
   private lost(connection: acp.ClientSideConnection): void {
     if (this.connection !== connection || this.reconnecting || this.stopped.signal.aborted) return;
     this.reconnecting = true;
-    acpLog(`${this.name} disconnected; reconnecting`);
+    acpLog("disconnected; reconnecting");
     const reconnected = this.reconnect();
     reconnected.catch(() => undefined);
     this.available = reconnected;
@@ -156,7 +156,7 @@ export class ReconnectingServer {
       try {
         const connection = await this.open();
         if (this.initializeRequest) this.readCapabilities(await connection.initialize(this.initializeRequest));
-        acpLog(`${this.name} reconnected`);
+        acpLog("reconnected");
         return this.use(connection);
       } catch {
         this.socket?.destroy();
