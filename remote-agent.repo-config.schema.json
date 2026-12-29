@@ -239,6 +239,14 @@
         "additionalProperties": false
       }
     },
+    "toolingComments": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "conversationReactions": {
       "type": "object",
       "properties": {
@@ -348,6 +356,7 @@
     "skillsRoot",
     "branchNaming",
     "workflows",
+    "toolingComments",
     "labels",
     "sessionDefaults"
   ],

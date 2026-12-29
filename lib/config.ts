@@ -165,6 +165,8 @@ export const RepoConfigSchema = z.object({
     )
     .default({ "*": "{branch}" }),
   workflows: z.record(ConfigIdSchema, RepositoryWorkflowSchema).default({}),
+  /** How comments start that the repository's own tooling posts as a user. They're never delivered to an agent. */
+  toolingComments: z.array(z.string().trim().min(1)).default([]),
   /** Integration presentation of shared delivery facts; absent = no reactions. */
   conversationReactions: z.object({
     queued: z.string().trim().min(1), processing: z.string().trim().min(1),
@@ -475,6 +477,8 @@ export interface RepositoryConfig {
   /** Branch template per connection id; "*" is the default. */
   branchNaming: Record<string, string>;
   workflows: Readonly<Record<string, WorkflowConfig>>;
+  /** Absent only in hand-built fixtures. */
+  toolingComments?: string[];
   conversationReactions?: Partial<Record<"queued" | "processing" | "replied" | "attention" | "failed" | "planUpdate" | "codeChange", string>>;
   labels: Record<string, LabelGroupConfig>;
   sessionDefaults: { labels: Record<string, string[]> };
@@ -681,6 +685,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
           ),
         },
         skillsRoot: settings.skillsRoot,
+        toolingComments: settings.toolingComments,
         conversationReactions: settings.conversationReactions,
         worktreeNaming: { ...repository.worktreeNaming },
         branchNaming: { ...settings.branchNaming },
