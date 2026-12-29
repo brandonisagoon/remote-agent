@@ -23,8 +23,8 @@ export type DispatchEvent =
           has just one: delivery bypasses the semantic router. */
       routedSessionId?: string;
       threadRelationship?: "thread" | "question";
-      /** Its issue has no session, and the comment asks for one. */
-      startsThread?: boolean;
+      /** What the comment asks for: a thread for an issue that no session works on, or that the issue gets built. */
+      starts?: "thread" | "issue";
     }
   | {
       type: typeof DispatchEventType.TrackerWorkflowTriggered;

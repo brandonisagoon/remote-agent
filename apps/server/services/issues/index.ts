@@ -5,6 +5,7 @@ import type { IssueCommands, RepositoryConfig, ServerConfig } from "../../../../
 import type { IssueAppLinkResponse } from "../../contracts.ts";
 import { buildEditorDeepLink, buildEditorPromptLink } from "../../../../lib/machines/editor-link.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
+import type { IssueThread } from "./thread.ts";
 import { canUseDelta, findIssueAgent, issueConnection, runIssueAction, worksIn, type IssueAgent } from "./agent.ts";
 import { askIssueCommand, askIssueStatus, IssueAppOutputSchema, type IssueWorkspace } from "./command.ts";
 import { advanceOpenings, failedAfterSetup, findOpening, startOpening } from "./opening.ts";
@@ -111,6 +112,48 @@ export async function startIssue(input: Input, action: IssueAction): Promise<Iss
     last: detail.opening, action, command: detail.worktree ? null : [...repository.issues.open, issue], cwd: repository.root,
   });
   return getIssue(input);
+}
+
+const building = new Map<string, Promise<IssueThread>>();
+
+/** Has the issue built: sets it up and gives it a new thread, unless an agent has already started on it.
+ * Requests at the same time get the same thread. */
+export function buildIssue(input: Omit<Input, "repository"> & { onStarted(threadId: string): Promise<unknown>; pollMs?: number }): Promise<IssueThread> {
+  const key = `${input.config.activeRepositoryId}/${input.issue}`;
+  let thread = building.get(key);
+  if (!thread) {
+    thread = build(input).finally(() => building.delete(key));
+    building.set(key, thread);
+  }
+  return thread;
+}
+
+async function build({ onStarted, pollMs = 2000, ...rest }: Parameters<typeof buildIssue>[0]): Promise<IssueThread> {
+  const { prisma, config, issue } = rest;
+  const repository = findIssueRepository(config, config.activeRepositoryId);
+  if (!repository) throw new Error(`${config.activeRepositoryId} has no commands for issues`);
+  if (!canUseDelta(config, repository.id)) throw new Error("Delta isn't one of this server's providers");
+  const input = { ...rest, repository };
+  let asked = false;
+  while (true) {
+    // Someone may be opening it in the web app, which may or may not give it a thread.
+    let detail = await getIssue(input);
+    if (detail.issue.state === "closed") throw new Error(`${issue} is ${detail.issue.status}. Reopen it first`);
+    if (detail.issue.state !== "running") {
+      const { workspace } = await askStatus(repository, issue);
+      const agent = await findIssueAgent(prisma, config, { repositoryId: repository.id, issue });
+      if (workspace && agent && worksIn(agent, workspace)) {
+        if (agent.started) return { sessionId: agent.sessionId, opening: "" };
+        if (agent.threadId) await onStarted(agent.threadId);
+        // An agent from the template was told to wait.
+        return { sessionId: agent.sessionId, opening: `${config.deltaTemplate ? "Go ahead.\n\n" : ""}${workspace.prompt}\n\n` };
+      }
+      if (asked) throw new Error(detail.opening?.error ?? `${issue} was set up, but it has no thread`);
+      asked = true;
+      detail = await startIssue(input, "create_thread");
+    }
+    if (detail.issue.state === "running") await Bun.sleep(pollMs);
+  }
 }
 
 /** Finishes openings while nobody looks at them. */

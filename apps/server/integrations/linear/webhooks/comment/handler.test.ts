@@ -13,7 +13,7 @@ import * as graphs from "../../session-store/source-issue/work-graph.ts";
 import * as issueReads from "../../session-store/source-issue/read.ts";
 import * as commentReads from "../../comment-context.ts";
 import * as inbox from "../../../../services/sessions/inbox.ts";
-import { handleCommentWebhook } from "./handler.ts";
+import { isRouting, handleCommentWebhook } from "./handler.ts";
 import type { WorkflowConfig } from "../../../../../../lib/config.ts";
 import type { LinearCommentWebhook } from "../../webhook-types/comment.ts";
 
@@ -192,10 +192,13 @@ test("issue.hasSession leaves out issues that no open session works on", async (
 const mentionOf = (id: string) => JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "suggestion_userMentions", attrs: { id, label: "agent" } }, { type: "text", text: " why?" }] }] });
 function mentionConfig() {
   const scoped = linkedIssuesConfig();
-  scoped.agentUserId = "agent";
-  (scoped.repository.workflows as Record<string, WorkflowConfig>).mentions = {
-    id: "mentions", connectionId: null, on: "comment.created", when: [{ "comment.action": ["create"], "comment.mentionsAgent": ["true"] }],
-    skill: { skillset: "", flags: [] }, deliver: "start-thread", providerId: null, model: null, plan: null,
+  scoped.agentUserId = "looks";
+  scoped.connections = Object.fromEntries(Object.entries(scoped.connections).map(([id, connection]) => [id, {
+    ...connection, agentUserId: "looks", agentHandle: "looker", agents: { builder: { apiKey: "builder-key", agentUserId: "builds" } },
+  }]));
+  for (const [name, deliver] of [["looker", "start-thread"], ["builder", "start-issue"]] as const) (scoped.repository.workflows as Record<string, WorkflowConfig>)[name] = {
+    id: name, connectionId: null, on: "comment.created", when: [{ "comment.action": ["create"], "comment.mentions": [name] }],
+    skill: { skillset: "", flags: [] }, deliver, providerId: null, model: null, plan: null,
   };
   return scoped;
 }
@@ -204,29 +207,56 @@ function saved(bodyData: string, type?: string) {
 }
 
 test("mentioning the agent on an issue without a session starts a thread", async () => {
-  saved(mentionOf("agent"));
+  saved(mentionOf("looks"));
   expect(await receive(comment(), "mention", mentionConfig())).toMatchObject({ kind: "accepted" });
-  expect(dispatch.mock.calls[0]?.[0].event).toMatchObject({ startsThread: true, sourceMessageId: expect.any(String) });
+  expect(dispatch.mock.calls[0]?.[0].event).toMatchObject({ starts: "thread", sourceMessageId: expect.any(String) });
 });
 
 test("nothing else starts one", async () => {
-  for (const [name, bodyData, type] of [["someone else", mentionOf("other")], ["no mention", "{}"], ["unreadable", "{"], ["another agent", mentionOf("agent"), "oauthClient"]] as const) {
+  for (const [name, bodyData, type] of [["someone else", mentionOf("other")], ["no mention", "{}"], ["unreadable", "{"], ["another agent", mentionOf("looks"), "oauthClient"]] as const) {
     saved(bodyData, type);
     expect(await receive(comment({ id: name, body: name }), name, mentionConfig())).toMatchObject({ kind: "ignored" });
   }
-  saved(mentionOf("agent"));
+  saved(mentionOf("looks"));
   expect(await receive({ ...comment({ id: "edit" }), action: "update" }, "edit", mentionConfig())).toMatchObject({ kind: "ignored" });
-  expect(await receive(comment({ id: "own", userId: "agent" }), "own", mentionConfig())).toMatchObject({ kind: "ignored" });
+  expect(await receive(comment({ id: "own", userId: "looks" }), "own", mentionConfig())).toMatchObject({ kind: "ignored" });
+  saved(mentionOf("builds"));
+  expect(await receive(comment({ id: "other-app", userId: "builds" }), "other-app", mentionConfig())).toEqual({ kind: "ignored", reason: "self_authored" });
   expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("mentioning the agent that builds asks for that, whoever has the issue or the comment's thread", async () => {
+  saved(mentionOf("builds"));
+  await receive(comment({ id: "first" }), "first", mentionConfig());
+  const session = await linkedSession();
+  await registerThread(db.prisma, { provider: "linear", connectionId: config.activeConnectionId, runtimeSessionId: session.id, threadRootCommentId: "root", relationship: "thread" });
+  await receive(comment({ id: "reply", parentId: "root" }), "reply", mentionConfig());
+  for (const [{ event }] of dispatch.mock.calls) {
+    expect(event).toMatchObject({ starts: "issue", sourceMessageId: expect.any(String) });
+    expect(event).not.toHaveProperty("routedSessionId");
+  }
+  expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
+test("a comment whose agent is still being started isn't handled again", async () => {
+  let finish!: () => void;
+  dispatch.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+  saved(mentionOf("builds"));
+  await receive(comment(), "slow", mentionConfig());
+  const { sourceMessageId } = dispatch.mock.calls[0]![0].event as { sourceMessageId: string };
+  expect(isRouting(sourceMessageId)).toBe(true);
+  finish();
+  await Bun.sleep(0);
+  expect(isRouting(sourceMessageId)).toBe(false);
 });
 
 test("a mention on an issue that has a session goes to that one", async () => {
   const session = await linkedSession();
-  saved(mentionOf("agent"));
+  saved(mentionOf("looks"));
   await receive(comment(), "mention", mentionConfig());
   const { event } = dispatch.mock.calls[0]![0];
   expect(event).toMatchObject({ routedSessionId: session.id });
-  expect(event).not.toHaveProperty("startsThread");
+  expect(event).not.toHaveProperty("starts");
 });
 
 test("the router still picks between several sessions of an issue", async () => {

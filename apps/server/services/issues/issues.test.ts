@@ -13,7 +13,7 @@ import { createApp } from "../../app.ts";
 import { StartIssueResponseSchema } from "../../contracts.ts";
 import { stopRepositoryCommands } from "../launches/repository-command.ts";
 import { startIssueThread } from "./thread.ts";
-import { getAppLink, startIssueOpenings, type IssueRepository } from "./index.ts";
+import { buildIssue, getAppLink, startIssueOpenings, type IssueRepository } from "./index.ts";
 
 const fake = (command: string) => [process.execPath, path.join(repoRoot(), "test-support", "fake-issue-command.ts"), command];
 const commands: IssueCommands = { status: fake("status"), open: fake("open"), app: fake("app") };
@@ -385,6 +385,63 @@ describe("in Delta", () => {
       rmSync(path.join(delta(), "signed-out"));
       await mention(issue);
       expect(await thread()).toEqual(["main-thread"]);
+    });
+  });
+
+  describe("when the agent that builds is mentioned", () => {
+    const input = ({ config }: ReturnType<typeof setup>, started: string[] = []) =>
+      ({ prisma: db.prisma, config, runtime: fakeRuntime(), issue: "ART-1", pollMs: 20, onStarted: async (threadId: string) => void started.push(threadId) });
+    const say = (sessionId: string, text: string) => db.prisma.runtimeInstruction.create({ data: { id: crypto.randomUUID(), sessionId, text } });
+
+    test("the issue is set up and gets one thread, and later comments go to its agent", async () => {
+      const issue = setup();
+      const started: string[] = [];
+      const [first, second] = await Promise.all([buildIssue(input(issue, started)), buildIssue(input(issue, started))]);
+      expect(first).toEqual(second);
+      expect(first.opening).toBe("Work on ART-1\n\n");
+      expect(started).toEqual(["main-thread"]);
+      expect(await instructions()).toEqual([]);
+      await say(first.sessionId, "Work on ART-1");
+      expect(await buildIssue(input(issue, started))).toEqual({ sessionId: first.sessionId, opening: "" });
+      expect([runs().length, calls("thread create").length, started.length]).toEqual([1, 1, 1]);
+    });
+
+    test("it takes over from the agent that looked into it", async () => {
+      const issue = setup();
+      const workspace = path.join(folder, "workspace");
+      mkdirSync(workspace);
+      Bun.spawnSync(["git", "init", "-q", "-b", "fix"], { cwd: workspace });
+      const looked = await startIssueThread(input(issue));
+      await say(looked.sessionId, "Look into ART-1");
+      writeFileSync(path.join(folder, "workspace-path"), workspace);
+      const built = await buildIssue(input(issue));
+      expect(built.sessionId).not.toBe(looked.sessionId);
+      expect(built.opening).toBe("Work on ART-1\n\n");
+      const open = await db.prisma.runtimeSession.findMany({ where: { closedAt: null } });
+      expect(open.map(({ id, cwd }) => [id, cwd])).toEqual([[built.sessionId, workspace]]);
+    });
+
+    test("it waits for someone who is setting it up in the web app, and then makes the thread", async () => {
+      rmSync(path.join(folder, "release"));
+      const issue = setup();
+      // The template's agent was told to wait.
+      Object.assign(issue.config, { deltaTemplate: { thread: "template-thread", email: "me@example.com" } });
+      await issue.start("set_up");
+      const building = buildIssue(input(issue));
+      await Bun.sleep(100);
+      put("release");
+      expect((await building).opening).toBe("Go ahead.\n\nWork on ART-1\n\n");
+      expect(runs()).toHaveLength(1);
+    });
+
+    test("it says why it can't, and can be tried again", async () => {
+      const issue = setup();
+      writeFileSync(path.join(delta(), "signed-out"), "");
+      expect(await buildIssue(input(issue)).catch(({ message }) => message)).toContain("Delta is signed out");
+      rmSync(path.join(delta(), "signed-out"));
+      expect((await buildIssue(input(issue))).opening).toBe("Work on ART-1\n\n");
+      put("closed");
+      expect(await buildIssue(input(issue)).catch(({ message }) => message)).toContain("Reopen it first");
     });
   });
 

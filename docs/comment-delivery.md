@@ -52,9 +52,8 @@ their user, so they would be sent their own comments.
 
 No comment workflow or reaction mapping is added to an existing repository by
 default. Existing managed-owner and registered-thread continuations remain
-available. Existing issue workflows are unchanged. Legacy `agentHandle` values
-remain readable for config compatibility but have no trigger semantics; the
-connection's `agentUserId` still prevents self-authored loops.
+available. Existing issue workflows are unchanged. Comments by the
+connection's own apps (`agentUserId`) are never delivered, which prevents loops.
 
 Remote Agent owns validated routing, durable origin/turn correlation, queueing,
 deduplication, reply receipts and lifecycle projection. Integration adapters own
@@ -64,35 +63,68 @@ the existing explicit save/revert draft.
 
 ## Mentions
 
-A `start-thread` workflow starts a Delta thread when the agent is mentioned on
-an issue that no open session works on:
+Two kinds of workflow start an agent when one of the connection's Linear apps is
+mentioned:
 
 ```json
 {
   "workflows": {
-    "mentions": {
+    "code-intelligence": {
       "on": "comment.created",
-      "when": [{ "comment.action": ["create"], "comment.mentionsAgent": ["true"] }],
+      "when": [{ "comment.action": ["create"], "comment.mentions": ["code-intelligence"] }],
       "deliver": "start-thread"
+    },
+    "code-execution": {
+      "on": "comment.created",
+      "when": [{ "comment.action": ["create"], "comment.mentions": ["code-execution"] }],
+      "deliver": "start-issue"
     }
   }
 }
 ```
 
+`start-thread` starts a Delta thread for an issue that no open session works on.
 The issue isn't set up for this: the thread gets its own copy of the checkout's
 commit, and is told the `threadPrompt` that `issues.status` printed
-([web app](web-app.md#the-repositorys-commands)). The comment is then delivered
-to it like any other, so the answer is a reply to the comment. If the thread
-can't be started, the reply says why. Later comments on the issue go to the
-thread if a `queue-session` workflow takes them.
+([web app](web-app.md#the-repositorys-commands)).
 
-Opening the issue in the web app afterwards sets it up and gives it a new
-thread. That one takes over the issue's comments. The first stays in Delta.
+`start-issue` has the issue built. It does the same as starting the agent in the
+web app: it sets the issue up and gives it a new thread, which takes over the
+issue's comments. An earlier thread stays in Delta. If an agent has already
+started building the issue, that one gets the comment instead.
 
-Linear only offers an app in its mention menu once the app has the
-`app:mentionable` scope, which the server asks for by itself. This needs the
-connection's `apiKey` to be an app's credentials, and `agentUserId` to be that
-app's user. A mention is recognized by that ID, not by name.
+Either way the comment is delivered to the agent like any other, so the answer
+is a reply to the comment. If the agent can't be started, the reply says why.
+Later comments on the issue go to the thread if a `queue-session` workflow takes
+them.
+
+### The apps
+
+A name in Linear belongs to one app. The connection's own app is called
+`agentHandle`, and `agents` has the others:
+
+```json
+{
+  "apiKey": { "type": "app", "clientId": "...", "clientSecret": "..." },
+  "agentUserId": "...",
+  "agentHandle": "code-intelligence",
+  "agents": {
+    "code-execution": {
+      "apiKey": { "type": "app", "clientId": "...", "clientSecret": "..." },
+      "agentUserId": "..."
+    }
+  }
+}
+```
+
+A mention is recognized by the app's user ID. The names here are only for
+`comment.mentions`, and don't have to match Linear's. `agentUserId` is the
+`viewer` ID that the app's own token gives. The other apps need no webhook, and
+client credentials turned on. Linear offers an app in its mention menu once it
+has a token with the `app:mentionable` scope, which the server asks for.
+
+The app that `start-issue` is for posts everything about issues that are being
+built. The connection's own app posts the rest, reads Linear and sets reactions.
 
 ## Reactions
 

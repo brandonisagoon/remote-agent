@@ -20,6 +20,7 @@ import { recoverCrashedTurns, takeOverFromHost } from "./services/sessions/inter
 import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
 import { startCloseCleanup } from "./services/tasks/cleanup-on-close.ts";
 import { startLinearCatchUp } from "./integrations/linear/catch-up.ts";
+import { keepAgentsMentionable } from "./integrations/linear/app-auth.ts";
 import { startPlacementDelivery, routingRequest } from "./services/tasks/routing.ts";
 
 const configFile = configFilePath();
@@ -74,6 +75,7 @@ const controlSocket = await startControlSocket({
   app: localApp,
 });
 
+const stopKeepingAgentsMentionable = keepAgentsMentionable(config);
 const stopLinearCatchUp = startLinearCatchUp({
   prisma,
   config,
@@ -94,6 +96,7 @@ async function shutdown(signal: string): Promise<void> {
   const cleanupStopped = stopCloseCleanup();
   await stopRepositoryCommands();
   await cleanupStopped;
+  stopKeepingAgentsMentionable();
   await stopLinearCatchUp();
   await stopProjection();
   await controlSocket.close();

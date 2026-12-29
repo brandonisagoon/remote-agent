@@ -239,7 +239,7 @@ export async function catchUpLinear(
     const actorId = webhook?.actor?.id;
     // Our own status changes are not requests. The comment handler already
     // ignores our own comments.
-    if (webhook && actorId !== connection.agentUserId) changes.push({ webhook, issue, actorId });
+    if (webhook && ![connection, ...Object.values(connection.agents)].some(({ agentUserId }) => agentUserId === actorId)) changes.push({ webhook, issue, actorId });
   }
   for (const comment of comments.nodes) {
     const webhook = commentWebhook(comment, since, comments.organizationId);

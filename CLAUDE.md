@@ -73,8 +73,9 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   Reply UUIDs reconcile publication; explicit replies suppress automatic duplicates.
   Repository `comment.created`/`comment.reaction` workflows select `queue-session`/
   `steer-session` without skill composition; `conversationReactions` maps lifecycle
-  facts to integration presentation. A mention only does something on an issue without
-  a session, where a `start-thread` workflow starts one (`services/issues/thread.ts`). Native steering is
+  facts to integration presentation. Mentioning one of the connection's
+  apps starts a thread on an issue without a session (`start-thread`, `services/issues/thread.ts`) or has the issue
+  built (`start-issue`, `buildIssue`). Post through `asSessionAgent`, so that the right app answers. Native steering is
   capability-gated: acpx 0.13.2 reports unsupported and keeps the normal queue.
   See `docs/comment-delivery.md`; source verification is separate from live rollout.
 - **Linear catch-up** (`apps/server/integrations/linear/catch-up.ts`) — on

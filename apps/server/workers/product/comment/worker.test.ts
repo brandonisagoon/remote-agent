@@ -292,7 +292,7 @@ describe("createCommentWorker", () => {
 });
 
 describe("a comment that starts a thread", () => {
-  const start = { ...event(null), startsThread: true };
+  const start = { ...event(null), starts: "thread" as const };
 
   test("is sent to it, and answered with its link", async () => {
     const replies: unknown[] = [];
@@ -308,6 +308,25 @@ describe("a comment that starts a thread", () => {
     const candidates = [{ agentIssueIdentifier: "AGENT-1", runtime: { runtimeSessionId: "session of CUBE-2827" } }] as never;
     expect(await sent!.selectSession!(sent!.config, { candidates } as never)).toMatchObject({ targetResourceId: "AGENT-1" });
     expect(replies).toEqual([{ issueId: "issue-1", parentId: "source-comment", body: expect.stringContaining("delta://thread/t1") }]);
+  });
+
+  test("is answered by the app that builds, if it asks for that", async () => {
+    const keys: unknown[] = [];
+    const { config } = context();
+    const scoped = {
+      ...config,
+      repository: { ...config.repository, workflows: { build: { deliver: "start-issue", when: [{ "comment.mentions": ["builder"] }] } } },
+      connections: { [config.activeConnectionId]: { ...Object.values(config.connections)[0], agents: { builder: { apiKey: "builder-key", agentUserId: "builds" } } } },
+    } as unknown as typeof config;
+    const worker = createCommentWorker({
+      build: async ({ onStarted }) => { await onStarted("t1"); return { sessionId: "built", opening: "" }; },
+      startThread: async () => { throw new Error("only looks"); },
+      reply: async (key) => { keys.push(key); return { id: "reply" }; },
+      fetchContext: async () => ({ sourceIssueIdentifier: null, quotedText: null, parentBody: null, parentAuthor: null }),
+      forward: async () => ({ ...delivered(), targetResourceId: null }),
+    });
+    expect(await worker.execute({ ...start, starts: "issue" }, { ...context(), config: scoped })).toMatchObject({ status: "delivered" });
+    expect(keys).toEqual(["builder-key"]);
   });
 
   test("says why when it can't", async () => {

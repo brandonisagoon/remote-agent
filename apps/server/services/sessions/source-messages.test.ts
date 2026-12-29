@@ -21,6 +21,7 @@ let loseCreateResponse = false;
 let failReactions = false;
 type Comment = { id: string; body: string; parentId: string | null; issue: { id: string; identifier: string } | null; user: { id: string }; documentContent: { issue: { id: string; identifier: string } | null } | null };
 let comments: Map<string, Comment>;
+let authors: string[];
 let creates: Array<{ id: string; issueId: string; parentId: string; body: string }>;
 let reactions: Array<{ id: string; commentId: string; emoji: string; user: { id: string } }>;
 
@@ -33,7 +34,7 @@ beforeEach(async () => {
   runtime = createFakeAgentRuntime([{ ...session, agent: "codex", status: "active" }]);
   activeRequestId = "turn-one";
   runtime.observeSessionActivity = () => ({ state: "executing", requestId: activeRequestId, observedAt: Date.now() });
-  comments = new Map(); creates = []; reactions = []; loseCreateResponse = false; failReactions = false;
+  comments = new Map(); creates = []; authors = []; reactions = []; loseCreateResponse = false; failReactions = false;
   globalThis.fetch = (async (_url, init) => {
     const { query, variables } = JSON.parse(String(init?.body));
     if (query.includes("QuestionComment")) return Response.json({ data: { comment: comments.get(variables.commentId) ?? null } });
@@ -42,6 +43,7 @@ beforeEach(async () => {
       const input = variables.input;
       if (!comments.has(input.id)) {
         creates.push(input);
+        authors.push(new Headers(init?.headers).get("authorization")!);
         comments.set(input.id, { ...input, parentId: input.parentId, issue: { id: input.issueId, identifier: input.issueId }, user: { id: config.agentUserId }, documentContent: null });
       }
       if (loseCreateResponse) { loseCreateResponse = false; throw new Error("Lost response after server commit"); }
@@ -124,6 +126,30 @@ test("description-anchored roots support context, control notices and the same d
   expect(creates[1]!.body).toBe("Anchored answer");
   comments.set(root.id, { ...root, issue: null, documentContent: { issue: { id: "another-issue", identifier: "ANOTHER-1" } } });
   await expect(readReplyContext({ prisma: db.prisma, config, runtime, sessionId, sourceMessageId: message.id })).rejects.toThrow("Original reply thread is unavailable");
+});
+
+test("the app that builds answers for sessions in their own folder, and says so if it couldn't start", async () => {
+  const base = testConfig();
+  const repository = { ...base.repository, root: "/tmp/checkout", workflows: { build: { id: "build", connectionId: null, on: "comment.created" as const,
+    when: [{ "comment.mentions": ["builder"] }], skill: { skillset: "", flags: [] }, deliver: "start-issue" as const, providerId: null, model: null, plan: null } } };
+  const connection = base.connections[base.activeConnectionId]!;
+  const two = testConfig({ repository, repositories: { [repository.id]: repository },
+    connections: { [connection.id]: { ...connection, agents: { builder: { apiKey: "builder-key", agentUserId: "builds" } } } } });
+  const reply = async (id: string) => { await bind((await source(id)).id, id); await projectSourceReply(two, db.prisma, event(id)); };
+  await reply("built");
+  await db.prisma.runtimeSession.update({ where: { id: sessionId }, data: { cwd: "/tmp/checkout" } });
+  await reply("looked");
+  for (const [id, mentioned] of [["asked-builder", "builds"], ["asked-other", connection.agentUserId]] as const) {
+    const message = await recordSourceMessage(db.prisma, { provider: "linear", connectionId: connection.id, repositoryId: repository.id, machineId: two.machine,
+      resourceId: "issue", resourceIdentifier: "issue", commentId: id, threadRootId: id, authorId: "owner", body: "please", presentation: {} });
+    await db.prisma.runtimeSourceMessage.update({ where: { id: message.id }, data: { state: "unrouted", replyBody: "I couldn't start on this." } });
+    comments.set(id, { id, body: "", bodyData: JSON.stringify({ content: [{ type: "suggestion_userMentions", attrs: { id: mentioned } }] }), parentId: null,
+      issue: { id: "issue", identifier: "issue" }, user: { id: "owner" }, documentContent: null } as Comment);
+    await reconcileSourceMessages(two, db.prisma);
+  }
+  expect(creates.map(({ parentId }, index) => [parentId, authors[index]])).toEqual([
+    ["built", "builder-key"], ["looked", "test-linear-key"], ["asked-builder", "builder-key"], ["asked-other", "test-linear-key"],
+  ]);
 });
 
 test("explicit reply suppresses different automatic prose and reconciles a lost create response", async () => {

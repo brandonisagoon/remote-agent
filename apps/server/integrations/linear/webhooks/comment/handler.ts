@@ -1,7 +1,7 @@
 import { nativeReportIngress } from "../../../../services/sessions/source-message-publication.ts";
 import { observeNativeReportWebhook, assertNativeReportWebhook, type NativeReportWebhook } from "../../native-report-ingress.ts";
 import type { PrismaClient } from "../../../../../../generated/prisma/client.ts";
-import type { ServerConfig } from "../../../../../../lib/config.ts";
+import { isAgentUser, type ServerConfig } from "../../../../../../lib/config.ts";
 import type { AgentSessionRuntime } from "../../../../../../types/runtime/index.ts";
 import { bunCommandClient } from "../../../../transports/command/index.ts";
 import { DispatchEventType } from "../../../../../../types/dispatcher/index.ts";
@@ -17,7 +17,11 @@ import { matchWorkflows } from "../../../../workflows/match.ts";
 import { recordSourceMessage, sourceMessageId, type SourceMessageInput } from "../../../../services/sessions/source-messages.ts";
 import { commentChange } from "../change.ts";
 import { readNativeReportOrigin } from "../../../../services/sessions/native-report-origin.ts";
-import { mentionsUser, readDeliveryComment } from "../../comment-context.ts";
+import { mentionedAgents, readDeliveryComment } from "../../comment-context.ts";
+
+/** Source messages this process is finding an agent for. Setting an issue up takes minutes. */
+const routing = new Set<string>();
+export const isRouting = (sourceMessageId: string) => routing.has(sourceMessageId);
 
 function messageSource(config: ServerConfig, webhook: LinearCommentWebhook) {
   const data = webhook.data;
@@ -180,7 +184,7 @@ export async function handleCommentWebhook(input: {
 }): Promise<CommentWebhookResult> {
   const { prisma, config, agentRuntime, deliveryId } = input;
   let webhook = input.webhook;
-  if (!webhook.data.issue && (webhook.data.userId ?? webhook.data.user?.id) !== config.agentUserId) {
+  if (!webhook.data.issue && !isAgentUser(config, webhook.data.userId ?? webhook.data.user?.id)) {
     const source = await readDeliveryComment(config.linearApiKey, webhook.data.id);
     if (source?.issue) webhook = { ...webhook, data: { ...webhook.data, issue: source.issue, parentId: webhook.data.parentId ?? source.parentId } };
     input = { ...input, webhook };
@@ -205,18 +209,20 @@ export async function handleCommentWebhook(input: {
     return queueOwnerComment({ ...input, nativeReport, sessionId: direct.primary.id });
   }
   const authorId = data.userId ?? data.user?.id ?? null;
-  const selfAuthored = authorId === config.agentUserId;
+  const selfAuthored = isAgentUser(config, authorId);
   const linked = !selfAuthored && data.issue ? await linkedSession(prisma, config, data.issue.identifier) : null;
   // Reading the comment is only worth it if a mention would do something.
-  const mayStart = !selfAuthored && Boolean(data.issue) && !linked?.exists
-    && Object.values(config.repository.workflows).some(({ deliver }) => deliver === "start-thread");
+  const mayStart = !selfAuthored && Boolean(data.issue) && Object.values(config.repository.workflows)
+    .some(({ deliver }) => deliver === "start-issue" || (deliver === "start-thread" && !linked?.exists));
   const comment = mayStart ? await readDeliveryComment(config.linearApiKey, data.id) : null;
   const matched = matchWorkflows({ config, on: "comment.created", fields: {
     "comment.action": webhook.action, "comment.authorId": authorId ?? undefined,
-    "comment.mentionsAgent": String(Boolean(config.agentUserId) && mentionsUser(comment?.bodyData, config.agentUserId!)),
+    "comment.mentions": mentionedAgents(config, comment?.bodyData),
     "issue.identifier": data.issue?.identifier, "issue.hasSession": String(linked?.exists ?? false),
   } });
-  const commentWorkflows = matched.filter(({ deliver }) => deliver === "queue-session" || (mayStart && deliver === "start-thread"));
+  const commentWorkflows = matched.filter(({ deliver }) => ["queue-session", "start-issue"].includes(deliver) || (deliver === "start-thread" && !linked?.exists));
+  // Whoever has the issue or the comment's thread now, the agent that builds it gets the comment.
+  const startsIssue = commentWorkflows.some(({ deliver }) => deliver === "start-issue");
   // Registered threads are conversations: replies deliver without a mention,
   // like replying to a person. Linear threads are single-level, so
   // parentId ?? id is the thread root.
@@ -322,6 +328,7 @@ export async function handleCommentWebhook(input: {
   const { receipt, source, alreadyHandled } = recorded;
   if (alreadyHandled) return { kind: "duplicate" };
 
+  if (source) routing.add(source.id);
   void dispatchEvent({
     prisma,
     config,
@@ -332,7 +339,7 @@ export async function handleCommentWebhook(input: {
       type: DispatchEventType.TrackerCommentReceived,
       webhook,
       ...(source ? { sourceMessageId: source.id } : {}),
-      ...(registration
+      ...(startsIssue ? { starts: "issue" as const } : registration
         ? {
             routedSessionId: registration.runtimeSessionId,
             threadRelationship: registration.relationship,
@@ -340,10 +347,10 @@ export async function handleCommentWebhook(input: {
         : linked?.id
           ? { routedSessionId: linked.id }
           : commentWorkflows.some(({ deliver }) => deliver === "start-thread")
-            ? { startsThread: true }
+            ? { starts: "thread" as const }
             : {}),
     },
-  });
+  }).finally(() => { if (source) routing.delete(source.id); });
   return {
     kind: "accepted",
     deliveryId,

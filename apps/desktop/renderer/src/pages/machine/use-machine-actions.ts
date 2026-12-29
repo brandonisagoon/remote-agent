@@ -29,6 +29,7 @@ export function useMachineActions() {
         name: "New Linear Connection",
         apiKey: "replace-me",
         agentUserId: "replace-me",
+        agents: {},
         machineId: value.machine.id,
         repositories: "*",
         router: { providerId: "codex", timeoutMs: 30_000 },

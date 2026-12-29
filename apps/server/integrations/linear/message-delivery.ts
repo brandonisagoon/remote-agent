@@ -1,8 +1,9 @@
 import type { PrismaClient, RuntimeSourceMessage, RuntimeMessageControl } from "../../../../generated/prisma/client.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
-import { scopeConfig, type ServerConfig } from "../../../../lib/config.ts";
+import { asBuildAgent, asSessionAgent, scopeConfig, type ServerConfig } from "../../../../lib/config.ts";
 import { linearGraphql } from "./client.ts";
 import { createThreadedIssueComment, fetchIssueCommentIdentity } from "./comments.ts";
+import { mentionedAgents, readDeliveryComment } from "./comment-context.ts";
 import { getIssueWorkGraph } from "./session-store/source-issue/work-graph.ts";
 import { registerThread } from "../../services/sessions/threads.ts";
 import { matchesReactionEmoji } from "./webhooks/reaction/emoji.ts";
@@ -39,13 +40,22 @@ export async function validateSourceMessageOwner(config: ServerConfig, prisma: P
   return scoped;
 }
 
+/** `config` with the app that answers the comment: its agent's, or without one, the app that was mentioned. */
+async function replyingAgent(config: ServerConfig, prisma: PrismaClient, message: RuntimeSourceMessage): Promise<ServerConfig> {
+  const builder = asBuildAgent(config);
+  if (builder === config) return config;
+  if (message.sessionId) return asSessionAgent(config, await prisma.runtimeSession.findUniqueOrThrow({ where: { id: message.sessionId } }));
+  const comment = await readDeliveryComment(config.linearApiKey, message.commentId);
+  return mentionedAgents(config, comment?.bodyData).includes(builder.agentHandle!) ? builder : config;
+}
+
 /** Immutable comment UUID reconciles a lost response without another reply. */
 export async function publishSourceReply(config: ServerConfig, prisma: PrismaClient, id: string) {
   const prior = publishing.get(id) ?? Promise.resolve();
   const run = prior.catch(() => undefined).then(async () => {
     const message = await prisma.runtimeSourceMessage.findUniqueOrThrow({ where: { id } });
     if (message.replyPosted || !message.replyBody) return;
-    const scoped = await validateSourceMessageOwner(config, prisma, message);
+    const scoped = await replyingAgent(await validateSourceMessageOwner(config, prisma, message), prisma, message);
     const root = await fetchIssueCommentIdentity(scoped.linearApiKey, message.threadRootId);
     if (root?.issue?.id !== message.resourceId) throw new Error("Reply thread no longer belongs to the original issue");
     const input = { id: message.replyId, issueId: message.resourceId, parentId: message.threadRootId, body: message.replyBody };
@@ -135,7 +145,8 @@ export async function reconcileSourceMessages(config: ServerConfig, prisma: Pris
       if (message.state === "routing") {
         if (runtime) {
           try {
-            const { handleCommentWebhook } = await import("./webhooks/comment/handler.ts");
+            const { handleCommentWebhook, isRouting } = await import("./webhooks/comment/handler.ts");
+            if (isRouting(message.id)) continue;
             const scoped = scopeConfig(config, { connectionId: message.connectionId, repositoryId: message.repositoryId });
             await handleCommentWebhook({ prisma, config: scoped, agentRuntime: runtime, deliveryId: `source-recovery:${message.id}`, resumeRouting: true,
               webhook: { type: "Comment", action: "create", webhookTimestamp: Date.now(), data: { id: message.commentId, body: message.body,
@@ -182,7 +193,7 @@ export async function reconcileControlNotices(config: ServerConfig, prisma: Pris
     try {
       const message = control.sourceMessageId ? await prisma.runtimeSourceMessage.findUnique({ where: { id: control.sourceMessageId } }) : null;
       if (!message) continue;
-      const scoped = await validateSourceMessageOwner(config, prisma, message);
+      const scoped = await replyingAgent(await validateSourceMessageOwner(config, prisma, message), prisma, message);
       const root = await fetchIssueCommentIdentity(scoped.linearApiKey, message.threadRootId);
       if (root?.issue?.id !== message.resourceId) throw new Error("Control thread no longer belongs to the original issue");
       const input = { id: control.noticeId, issueId: message.resourceId, parentId: message.threadRootId, body: control.noticeBody! };

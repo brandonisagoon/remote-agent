@@ -1,4 +1,5 @@
 import type { LinearCredential } from "../../../../lib/linear-auth.ts";
+import { getLinearConnection, type ServerConfig } from "../../../../lib/config.ts";
 import { linearGraphql } from "./client.ts";
 
 /** Canonical source for comment controls and document-anchored comments. */
@@ -8,6 +9,13 @@ export async function readDeliveryComment(credential: LinearCredential, id: stri
     createdAt?: string; updatedAt?: string; editedAt?: string | null; user: { id: string } | null; sourceActor: { type: string } | null; issue: Issue | null; documentContent: { issue: Issue | null } | null } | null }>(credential,
     "query DeliveryComment($id: String!) { comment(id: $id) { id body bodyData parentId createdAt updatedAt editedAt user { id } sourceActor { type } issue { id identifier title } documentContent { issue { id identifier title } } } }", { id });
   return data.comment ? { ...data.comment, issue: data.comment.issue ?? data.comment.documentContent?.issue ?? null } : null;
+}
+
+/** The names of the connection's apps that a comment mentions. */
+export function mentionedAgents(config: ServerConfig, bodyData: string | undefined): string[] {
+  const { agentHandle, agentUserId, agents } = getLinearConnection(config, config.activeConnectionId);
+  return [...(agentHandle ? [[agentHandle, { agentUserId }] as const] : []), ...Object.entries(agents)]
+    .filter(([, agent]) => mentionsUser(bodyData, agent.agentUserId)).map(([name]) => name);
 }
 
 /** Whether a comment mentions the user. Linear's Markdown only has a link with the user's current name. */

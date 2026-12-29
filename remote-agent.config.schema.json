@@ -424,6 +424,60 @@
             "type": "string",
             "minLength": 1
           },
+          "agents": {
+            "default": {},
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "apiKey": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "app"
+                        },
+                        "clientId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "clientSecret": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "clientId",
+                        "clientSecret"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "agentUserId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "apiKey",
+                "agentUserId"
+              ],
+              "additionalProperties": false
+            }
+          },
           "workspace": {
             "type": "string",
             "minLength": 1
@@ -568,6 +622,7 @@
           "name",
           "apiKey",
           "agentUserId",
+          "agents",
           "repositories",
           "router",
           "editors"
