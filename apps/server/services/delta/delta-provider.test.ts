@@ -117,7 +117,7 @@ describe("a Delta session", () => {
     const body = (await response.json()) as { sessionId: string; deltaThreadId: string };
     expect(response.status).toBe(201);
     expect(body.deltaThreadId).toBe("main-thread");
-    expect(calls("thread create")[0]).toEqual(["thread", "create", "--title=Fix the bug", "--model", "anthropic/claude-opus-5"]);
+    expect(calls("thread create")[0]).toEqual(["thread", "create", "--title=Fix the bug", "--model", "anthropic/claude-opus-5", "--organization", "org_mine", "--visibility", "private"]);
     expect(await runtime.getSession(body.sessionId)).toMatchObject({ agent: "delta" });
 
     // Launching again changes nothing and has the same answer.

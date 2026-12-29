@@ -149,6 +149,8 @@ describe("a conversation", () => {
     await answer(client, sessionId, 2, " Again.");
     expect(client.text()).toBe("Done. Again.");
     expect(calls("thread create").map((call) => call.args[2])).toEqual(["--title=Fix the bug", "--source"]);
+    // Without these, the thread stays on this computer and its link opens nowhere else.
+    for (const { args } of calls("thread create")) expect(args.slice(-4)).toEqual(["--organization", "org_mine", "--visibility", "private"]);
     expect(calls("thread send").map((call) => call.args)).toEqual(Array(2).fill(["thread", "send", "main-thread", "--from", "sender-thread"]));
     expect(calls("thread send").map((call) => call.stdin)).toEqual(["Fix the bug\nplease", "question 2"]);
     expect(state()).toMatchObject({ threadId: "main-thread", senderThreadId: "sender-thread", sentItemIds: ["sent-1", "sent-2"], turnRunning: false });

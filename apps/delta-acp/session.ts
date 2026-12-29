@@ -205,7 +205,7 @@ export class Session {
 
   /** Each step is saved, so a failed one is retried by the next prompt without repeating the others. */
   private async prepareThread(firstMessage: string): Promise<void> {
-    const { delta, store, model } = this.options;
+    const { delta, store, model, organization } = this.options;
     const { cwd, sessionId } = this.state;
     if (!this.mounted) {
       await mountEnv(cwd, store.directory);
@@ -213,31 +213,17 @@ export class Session {
     }
     if (!this.state.threadId) {
       const title = firstMessage.trim().split("\n")[0]!.slice(0, 80);
-      const { thread_id } = await delta.run<{ thread_id: string }>(
-        ["thread", "create", `--title=${title}`, ...(model ? ["--model", model] : [])],
-        { cwd },
-      );
-      this.update({ threadId: thread_id });
+      const threadId = await delta.createThread([`--title=${title}`, ...(model ? ["--model", model] : [])], { cwd, organization });
+      this.update({ threadId });
     }
     if (!this.state.worktreesAttached) {
       await attachWorktrees(delta, cwd, this.state.threadId!);
       this.update({ worktreesAttached: true });
     }
     if (!this.state.senderThreadId) {
-      const { thread_id } = await delta.run<{ thread_id: string }>([
-        "thread", "create", "--source", "delta-acp", "--external-id", sessionId,
-        "--organization", await this.organization(), "--visibility", "private",
-      ]);
-      this.update({ senderThreadId: thread_id });
+      const senderThreadId = await delta.createThread(["--source", "delta-acp", "--external-id", sessionId], { organization });
+      this.update({ senderThreadId });
     }
-  }
-
-  private async organization(): Promise<string> {
-    if (this.options.organization) return this.options.organization;
-    const { organizations } = await this.options.delta.run<{ organizations: { id: string; current: boolean }[] }>(["org", "list"]);
-    const current = organizations.find((organization) => organization.current);
-    if (!current) throw new DeltaError("Delta has no organization selected. Choose one in the Delta app.", "organization_required");
-    return current.id;
   }
 
   /**

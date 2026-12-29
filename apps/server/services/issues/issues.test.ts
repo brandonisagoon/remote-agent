@@ -257,7 +257,7 @@ describe("in Delta", () => {
     const body = await done(issue);
     expect(body).toMatchObject({ canStartAgent: true, agentStarted: false });
     expect(body.apps[0]).toEqual({ name: "Delta", action: "create_thread", url: "delta://thread/main-thread", promptUrl: null });
-    expect(calls("thread create")).toEqual([["thread", "create", "--title=ART-1: Title of ART-1", "--prompt=Work on ART-1"]]);
+    expect(calls("thread create")).toEqual([["thread", "create", "--title=ART-1: Title of ART-1", "--prompt=Work on ART-1", "--organization", "org_mine", "--visibility", "private"]]);
     expect(calls("worktree attach")).toEqual([["worktree", "attach", "wt-created", "--thread", "main-thread"]]);
     expect(await instructions()).toEqual([]);
 
@@ -272,7 +272,7 @@ describe("in Delta", () => {
     await issue.start("start_agent");
     const body = await done(issue);
     expect(body).toMatchObject({ canStartAgent: false, agentStarted: true, apps: [{ url: "delta://thread/main-thread" }, { name: "Zed", promptUrl: null }] });
-    expect(calls("thread create")).toEqual([["thread", "create", "--title=ART-1: Title of ART-1"]]);
+    expect(calls("thread create")).toEqual([["thread", "create", "--title=ART-1: Title of ART-1", "--organization", "org_mine", "--visibility", "private"]]);
     await issue.start("start_agent");
     await done(issue);
     expect((await instructions()).map(({ text }) => text)).toEqual(["Work on ART-1"]);
