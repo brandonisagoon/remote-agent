@@ -1,6 +1,16 @@
 # Web app
 
-`apps/web` opens a repository's issue from any device. `/open?repository=<id>&issue=<ID>` is a command bar: Enter starts the issue, and its first link opens by itself once it's ready. After that, the bar lists its links. The server runs the repository's own commands for all of that, and never starts an agent.
+`apps/web` opens a repository's issue from any device. `/open?repository=<id>&issue=<ID>` is a command bar with these options:
+
+- **Start Background Task** gives the issue to an agent, in a Delta thread, without opening an app.
+- **Open in Delta** and **Open in Zed** (or the connection's other `editors`) open it there, with the same prompt written but not sent.
+- **Open Local Preview** opens the issue's app, signed in.
+
+They all take the same path: the server runs the repository's `open` command unless the issue is already set up, then does what was chosen. The repository decides what setting up means and what an agent is told. The server owns the agent: it makes the Delta thread, links it to the issue as its session, and sends the prompt. An issue has one thread, and gets the prompt once. After an agent has started, opening the issue shows its work. Once there's a thread, comments on the issue go to it, if the repository has a workflow for that.
+
+No link opens a project in Zed and also writes a prompt, and Zed drops a prompt that arrives while it's still connecting. So after Open in Zed, the bar offers **Add Prompt in Zed**.
+
+The Delta options need `"delta": {}` in the machine config's `providers`, and a connection that has the repository.
 
 One server and one web app serve every repository. The address says which one, so adding a repository only takes its own config.
 
@@ -20,16 +30,16 @@ Set these in the repository's `.remote-agent.config.json`. They're read when the
 
 The server runs each one from the checkout root, without a shell, with the issue's identifier (such as `ART-1`) as the last argument. Stdout is JSON lines, and other lines are ignored. Stderr is for people: its last lines are shown when a command fails, with credentials removed.
 
-- **`status`** changes nothing and has 30 seconds. Its last line is `{"title", "status", "url", "closed", "ready", "links"}`. `ready` means that nothing is left to open. Each link is `{"label", "url", "desktop"}`, where the URL is `http(s):`, `zed:` or `delta:`, and `desktop: true` hides it on phones. Put the one to open by itself first.
-- **`open`** makes whatever the issue needs, and must be safe to run again. It prints `{"step", "message"}` as it goes. The last step is `done`, or `error` with the reason as its message. A step named `issue` isn't shown. It's stopped after 30 minutes.
+- **`status`** changes nothing and has 30 seconds. Its last line is `{"title", "status", "url", "closed", "workspace"}`. `workspace` is null until `open` has made everything, then `{"path", "branch", "prompt"}`: the checkout to work in, the branch it's on, and what an agent is told to start with.
+- **`open`** makes whatever the issue needs, and must be safe to run again. It starts no agent and opens no app. It prints `{"step", "message"}` as it goes. The last step is `done`, or `error` with the reason as its message. A step named `issue` isn't shown. It's stopped after 30 minutes.
 - **`app`** is optional and has 5 minutes. Its last line is `{"url"}`, a link that opens the issue's app signed in, once.
 
 An opening goes on while the server restarts or updates, and its state is in the `IssueOpening` table. Openings need `ps`, so they work on macOS and Linux only.
 
 ## API
 
-- `GET /api/issues/:repositoryId/:issue`: `{ issue, opening, links, hasApp }`. `issue.state` is `closed`, `new`, `running`, `failed` or `ready`. `opening` is the last run of `open` with its steps and error, or null.
-- `POST` to the same path starts it and answers 202. Repeating it is safe.
+- `GET /api/issues/:repositoryId/:issue`: `{ issue, opening, worktree, apps, canStartAgent, agentStarted, hasPreview }`. `issue.state` is `closed`, `new`, `running`, `failed` or `ready`. `opening` is the last run with its action, steps and error, or null. `worktree` is the branch it's worked on, or null until it's set up. Each of `apps` has a `url`, or the `action` to ask for while it's null.
+- `POST` to the same path with `{"action"}` answers 202. `set_up` only sets it up, `create_thread` also makes the Delta thread, and `start_agent` also sends the prompt. Repeating it is safe, and it finishes without the page.
 - `POST .../app`: 200 with `{"url"}`, or 202 with `{"pending": true}` when the app needs longer than 50 seconds. Ask again. Each link goes to one request.
 
 The contracts are the `*.contract.ts` files in `apps/server/routes/issues`.

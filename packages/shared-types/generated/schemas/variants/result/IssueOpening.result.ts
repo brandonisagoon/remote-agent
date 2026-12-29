@@ -4,6 +4,7 @@
 
 import * as z from 'zod';
 import { IssueOpeningStateSchema } from '../../enums/IssueOpeningState.schema';
+import { IssueActionSchema } from '../../enums/IssueAction.schema';
 // prettier-ignore
 export const IssueOpeningResultSchema = z.object({
     id: z.string(),
@@ -11,6 +12,7 @@ export const IssueOpeningResultSchema = z.object({
     issueIdentifier: z.string(),
     runId: z.string(),
     state: IssueOpeningStateSchema,
+    action: IssueActionSchema,
     steps: z.unknown(),
     error: z.string().nullable(),
     processId: z.number().int().nullable(),

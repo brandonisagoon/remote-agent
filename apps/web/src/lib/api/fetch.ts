@@ -31,7 +31,10 @@ export async function apiFetch(path: string, { getToken, ...init }: { getToken: 
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
       credentials: "omit",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+      },
     });
   } catch {
     if (init.signal?.aborted) throw init.signal.reason;

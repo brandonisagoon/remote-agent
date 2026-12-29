@@ -11,7 +11,7 @@ const route = new Hono<AppEnv>();
 
 route.get("/:repositoryId/:issue", (c) => withIssue(c, async (target) => {
   keepConnectionOpen(c, 60);
-  return c.json<IssueDetailResponse>(toIssueDetailResponse(await getIssue({ prisma: c.get("prisma"), config: c.get("config"), ...target })));
+  return c.json<IssueDetailResponse>(toIssueDetailResponse(await getIssue({ prisma: c.get("prisma"), config: c.get("config"), runtime: c.get("agentRuntime"), ...target })));
 }));
 
 export default route;

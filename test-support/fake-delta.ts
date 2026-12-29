@@ -48,8 +48,13 @@ switch (command) {
       if (!existsSync(senderFile)) writeFileSync(senderFile, JSON.stringify({ next_sequence: 1, turn: null }));
       print({ operation: "created", thread_id: "sender-thread", created: true });
     } else {
-      print({ operation: "created", thread_id: "main-thread", created: true });
+      const earlier = readFileSync(path.join(directory, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).args as string[])
+        .filter((call) => call[0] === "thread" && call[1] === "create" && !call.includes("--source")).length - 1;
+      print({ operation: "created", thread_id: earlier ? `main-thread-${earlier + 1}` : "main-thread", created: true });
     }
+    break;
+  case "thread archive":
+    print({ operation: "archived" });
     break;
   case "thread status":
     print({ operation: "status", producer: JSON.parse(readFileSync(senderFile, "utf8")) });
@@ -88,7 +93,7 @@ switch (command) {
     break;
   }
   case "thread watch": {
-    if (args[2] !== "main-thread") fail("invalid_reference", "expected a supported Delta link, share ID, or exact thread ID in this account");
+    if (!args[2]?.startsWith("main-thread")) fail("invalid_reference", "expected a supported Delta link, share ID, or exact thread ID in this account");
     // As Delta does: the thread's current items, `live`, its state, then changes as they happen.
     const items = new Map<string, any>();
     let state = "idle";
@@ -98,7 +103,7 @@ switch (command) {
       if (event.type === "item.append") items.get(event.id).content.text += event.text;
       if (event.type === "turn") state = event.state;
     }
-    print({ type: "ready", thread_id: "main-thread", producer: null });
+    print({ type: "ready", thread_id: args[2], producer: null });
     for (const item of items.values()) print({ type: "item", item });
     print({ type: "live" });
     print({ type: "turn", state, turn_id: null });

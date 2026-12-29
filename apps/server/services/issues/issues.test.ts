@@ -1,9 +1,9 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { createFakeAgentRuntime } from "../../../../test-support/agent-runtime.ts";
+import { createFakeAgentRuntime, fakeRuntimeSession } from "../../../../test-support/agent-runtime.ts";
 import { testConfig } from "../../../../test-support/config.ts";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
 import { repoRoot } from "../../../../test-support/repo.ts";
@@ -12,7 +12,7 @@ import { createPrismaClient } from "../../prisma.ts";
 import { createApp } from "../../app.ts";
 import { StartIssueResponseSchema } from "../../contracts.ts";
 import { stopRepositoryCommands } from "../launches/repository-command.ts";
-import { getAppLink, type IssueRepository } from "./index.ts";
+import { getAppLink, startIssueOpenings, type IssueRepository } from "./index.ts";
 
 const fake = (command: string) => [process.execPath, path.join(repoRoot(), "test-support", "fake-issue-command.ts"), command];
 const commands: IssueCommands = { status: fake("status"), open: fake("open"), app: fake("app") };
@@ -30,17 +30,25 @@ afterEach(async () => {
 const put = (file: string) => writeFileSync(path.join(folder, file), "");
 const runs = () => existsSync(path.join(folder, "runs")) ? readFileSync(path.join(folder, "runs"), "utf8").trim().split("\n") : [];
 
+/** Closes sessions as the real one does, in the database. */
+function fakeRuntime() {
+  const runtime = createFakeAgentRuntime();
+  runtime.getSession = async (id) => await db.prisma.runtimeSession.count({ where: { id, closedAt: null } }) ? fakeRuntimeSession({ id }) : null;
+  runtime.close = async (id) => void await db.prisma.runtimeSession.update({ where: { id }, data: { status: "closed", closedAt: new Date() } });
+  return runtime;
+}
+
 function setup(issues: IssueCommands | undefined = commands, prisma = db.prisma) {
   const base = testConfig().repository;
   const { issues: _, ...without } = { ...base, id: "proxy", root: folder } as IssueRepository;
   const repository = issues ? { ...without, issues } : without;
   const config = testConfig({ installRoot: path.join(folder, "install"), repository, repositories: { proxy: repository } });
-  const app = createApp({ config, prisma, agentRuntime: createFakeAgentRuntime(), trustLocal: true });
-  const call = async (method: string, route = "/api/issues/proxy/ART-1") => {
-    const response = await app.request(route, { method });
+  const app = createApp({ config, prisma, agentRuntime: fakeRuntime(), trustLocal: true });
+  const call = async (method: string, route = "/api/issues/proxy/ART-1", action = "set_up") => {
+    const response = await app.request(route, { method, ...(method === "POST" ? { body: JSON.stringify({ action }) } : {}) });
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
-  return { call, repository: repository as IssueRepository };
+  return { call, config, repository: repository as IssueRepository, start: (action: string) => call("POST", undefined, action) };
 }
 
 async function eventually(call: ReturnType<typeof setup>["call"], state: string) {
@@ -56,7 +64,8 @@ test("an issue goes from new to ready", async () => {
   const { call } = setup();
   expect(await call("GET")).toEqual({ status: 200, body: {
     issue: { repositoryId: "proxy", identifier: "ART-1", title: "Title of ART-1", status: "Todo", url: "https://linear.example.com/ART-1", state: "new" },
-    opening: null, links: [], hasApp: true,
+    opening: null, worktree: null, canStartAgent: true, agentStarted: false, hasPreview: false,
+    apps: [{ name: "Delta", action: "create_thread", url: null, promptUrl: null }, { name: "Zed", action: "set_up", url: null, promptUrl: null }],
   } });
 
   const started = await call("POST");
@@ -64,11 +73,13 @@ test("an issue goes from new to ready", async () => {
   while (!(await call("GET")).body.opening.steps.length) await Bun.sleep(20);
   const { opening } = StartIssueResponseSchema.parse((await call("GET")).body);
   // The process is the server's own business.
-  expect(Object.keys((await call("GET")).body.opening).sort()).toEqual(["createdAt", "error", "id", "issueIdentifier", "repositoryId", "startedAt", "state", "steps", "updatedAt"]);
+  expect(Object.keys((await call("GET")).body.opening).sort()).toEqual(["action", "createdAt", "error", "id", "issueIdentifier", "repositoryId", "startedAt", "state", "steps", "updatedAt"]);
   expect(opening!.steps).toEqual([{ step: "env", message: "Making its env, api_key=[redacted]" }]);
 
   put("release");
-  expect(await eventually(call, "ready")).toMatchObject({ opening: { state: "done" }, links: [{ label: "Zed", url: "zed://file/x", desktop: true }] });
+  expect(await eventually(call, "ready")).toMatchObject({ opening: { state: "done" }, worktree: "fix", hasPreview: true, apps: [
+    { name: "Delta", url: null }, { name: "Zed", url: `zed://file${realpathSync(folder)}`, promptUrl: "zed://agent?prompt=Work%20on%20ART-1" },
+  ] });
   // Nothing is left to start, and its output is gone.
   expect((await call("POST")).body.issue.state).toBe("ready");
   expect(runs()).toHaveLength(1);
@@ -98,9 +109,11 @@ test("a failure is shown, and it can be tried again", async () => {
   await call("POST");
   expect(await eventually(call, "failed")).toMatchObject({ opening: { error: "The database is full", steps: [{ step: "env" }] } });
 
-  rmSync(path.join(folder, "fails"));
+  // Held back, or it could be ready before the answer.
+  for (const file of ["fails", "release"]) rmSync(path.join(folder, file));
   const again = await call("POST");
   expect([again.body.issue.state, again.body.opening.error]).toEqual(["running", null]);
+  put("release");
   await eventually(call, "ready");
 });
 
@@ -120,7 +133,7 @@ test("a restart of the server doesn't stop it or lose it", async () => {
     import { stopRepositoryCommands } from ${JSON.stringify(path.join(repoRoot(), "apps/server/services/launches/repository-command.ts"))};
     import { startOpening } from ${JSON.stringify(path.join(repoRoot(), "apps/server/services/issues/opening.ts"))};
     const prisma = createPrismaClient(${JSON.stringify(db.databaseUrl)});
-    await startOpening({ prisma, installRoot: ${JSON.stringify(path.join(folder, "install"))} }, { repositoryId: "proxy", issue: "ART-1" }, { last: null, command: ${JSON.stringify([...commands.open, "ART-1"])}, cwd: ${JSON.stringify(folder)} });
+    await startOpening({ prisma, installRoot: ${JSON.stringify(path.join(folder, "install"))}, act: async () => {} }, { repositoryId: "proxy", issue: "ART-1" }, { last: null, action: "set_up", command: ${JSON.stringify([...commands.open, "ART-1"])}, cwd: ${JSON.stringify(folder)} });
     await stopRepositoryCommands();
     process.exit(0);
   `);
@@ -179,7 +192,8 @@ test("the app route answers with the link, or that there's no app", async () => 
   expect([status, body.url]).toEqual([200, expect.stringContaining("https://app.example.com/")]);
   const { app: _, ...withoutApp } = commands;
   const { call } = setup(withoutApp);
-  expect((await call("GET")).body.hasApp).toBe(false);
+  put("ready");
+  expect((await call("GET")).body.hasPreview).toBe(false);
   expect((await call("POST", "/api/issues/proxy/ART-1/app")).status).toBe(404);
 });
 
@@ -194,7 +208,7 @@ test("a failing command says why, without credentials", async () => {
 
 test("output that isn't what was agreed is refused", async () => {
   const unsafe = await setup({ ...commands, status: fake("unsafe") }).call("GET");
-  expect([unsafe.status, unsafe.body.error]).toEqual([502, expect.stringContaining("links.0.url: must be an http(s), zed or delta URL")]);
+  expect([unsafe.status, unsafe.body.error]).toEqual([502, expect.stringContaining("workspace.path: must be absolute")]);
   expect((await setup({ ...commands, status: fake("nothing") }).call("GET")).status).toBe(502);
 });
 
@@ -205,6 +219,107 @@ test.each([
   const { call } = setup();
   expect((await call("GET", route)).status).toBe(404);
   expect((await call("POST", route)).status).toBe(404);
+});
+
+test("a request must say what to do", async () => {
+  expect((await setup().call("POST", undefined, "merge")).status).toBe(400);
+  expect(runs()).toEqual([]);
+});
+
+describe("in Delta", () => {
+  const environment = { DELTA_CLI: process.env.DELTA_CLI, FAKE_DELTA_DIR: process.env.FAKE_DELTA_DIR };
+  const delta = () => path.join(folder, "delta");
+  const calls = (command: string) => existsSync(path.join(delta(), "calls.jsonl"))
+    ? readFileSync(path.join(delta(), "calls.jsonl"), "utf8").trim().split("\n").map((line) => (JSON.parse(line).args as string[])).filter((args) => args.join(" ").startsWith(command))
+    : [];
+  const instructions = () => db.prisma.runtimeInstruction.findMany();
+  const done = async ({ call }: Pick<ReturnType<typeof setup>, "call">) => {
+    const body = await eventually(call, "ready");
+    expect(body.opening).toMatchObject({ state: "done", error: null });
+    return body;
+  };
+
+  beforeEach(() => {
+    mkdirSync(delta());
+    Object.assign(process.env, { DELTA_CLI: path.join(repoRoot(), "test-support", "fake-delta.ts"), FAKE_DELTA_DIR: delta() });
+    Bun.spawnSync(["git", "init", "-q", "-b", "fix"], { cwd: folder });
+    put("release");
+  });
+  afterEach(async () => {
+    for (const [name, value] of Object.entries(environment)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    await db.prisma.runtimeInstruction.deleteMany();
+    await db.prisma.runtimeSession.deleteMany();
+  });
+
+  test("opening it there sets it up, and leaves the prompt unsent", async () => {
+    const issue = setup();
+    await issue.start("create_thread");
+    const body = await done(issue);
+    expect(body).toMatchObject({ canStartAgent: true, agentStarted: false });
+    expect(body.apps[0]).toEqual({ name: "Delta", action: "create_thread", url: "delta://thread/main-thread", promptUrl: null });
+    expect(calls("thread create")).toEqual([["thread", "create", "--title=ART-1: Title of ART-1", "--prompt=Work on ART-1"]]);
+    expect(calls("worktree attach")).toEqual([["worktree", "attach", "wt-created", "--thread", "main-thread"]]);
+    expect(await instructions()).toEqual([]);
+
+    // Neither a second time nor another app sets it up or makes a thread again.
+    for (const action of ["create_thread", "set_up"]) await issue.start(action);
+    await done(issue);
+    expect([runs().length, calls("thread create").length]).toEqual([1, 1]);
+  });
+
+  test("the background agent gets the same prompt, once", async () => {
+    const issue = setup();
+    await issue.start("start_agent");
+    const body = await done(issue);
+    expect(body).toMatchObject({ canStartAgent: false, agentStarted: true, apps: [{ url: "delta://thread/main-thread" }, { name: "Zed", promptUrl: null }] });
+    expect(calls("thread create")).toEqual([["thread", "create", "--title=ART-1: Title of ART-1"]]);
+    await issue.start("start_agent");
+    await done(issue);
+    expect((await instructions()).map(({ text }) => text)).toEqual(["Work on ART-1"]);
+  });
+
+  test("starting it after opening it doesn't leave the prompt in a thread", async () => {
+    const issue = setup();
+    await issue.start("create_thread");
+    await done(issue);
+    await issue.start("start_agent");
+    const body = await done(issue);
+    expect(body.apps[0].url).toBe("delta://thread/main-thread-2");
+    expect(calls("thread archive")).toEqual([["thread", "archive", "main-thread"]]);
+    const [instruction] = await instructions();
+    expect(await db.prisma.runtimeSessionResourceLink.findFirst({ where: { runtimeSessionId: instruction!.sessionId, provider: "delta" } })).toMatchObject({ externalId: "main-thread-2" });
+    expect(runs()).toHaveLength(1);
+  });
+
+  test("it's finished when nobody looks", async () => {
+    const { start, config } = setup();
+    await start("start_agent");
+    const stop = startIssueOpenings({ prisma: db.prisma, config, runtime: createFakeAgentRuntime() });
+    for (let i = 0; i < 100 && !(await instructions()).length; i++) await Bun.sleep(50);
+    await stop();
+    expect(await instructions()).toHaveLength(1);
+  });
+
+  test("when Delta fails, it says so and only does that part again", async () => {
+    const issue = setup();
+    writeFileSync(path.join(delta(), "signed-out"), "");
+    await issue.start("start_agent");
+    const failed = await eventually(issue.call, "failed");
+    expect(failed).toMatchObject({ worktree: "fix", canStartAgent: true, opening: { error: expect.stringContaining("Delta is signed out") } });
+    expect(failed.apps[1].url).toStartWith("zed://");
+    rmSync(path.join(delta(), "signed-out"));
+    await issue.start("start_agent");
+    await done(issue);
+    expect([runs().length, (await instructions()).length]).toEqual([1, 1]);
+  });
+
+  test("a server without Delta only has the editors", async () => {
+    const { start, config, call } = setup();
+    Object.assign(config, { providerIds: ["codex"] });
+    expect((await call("GET")).body).toMatchObject({ canStartAgent: false, apps: [{ name: "Zed" }] });
+    await start("start_agent");
+    expect((await eventually(call, "failed")).opening.error).toContain("Delta isn't one of this server's providers");
+  });
 });
 
 test("a repository without the commands has no issues to open", async () => {

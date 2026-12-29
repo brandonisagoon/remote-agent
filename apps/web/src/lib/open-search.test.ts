@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { LinkUrlSchema, WebUrlSchema } from "@remote-agent/shared-types";
+import { DesktopUrlSchema, WebUrlSchema } from "@remote-agent/shared-types";
 
 import { OpenSearchSchema } from "./open-search.ts";
 
@@ -13,7 +13,7 @@ test.each([["../sessions", "ART-1/../.."], ["Proxy", "ART"], ["", "--help"], [["
 });
 
 test("only links that can't run anything in the page are followed", () => {
-  for (const url of ["https://linear.app/x", "zed://ssh/x", "delta://thread/x"]) expect(LinkUrlSchema.safeParse(url).success).toBe(true);
-  for (const url of ["javascript:alert(1)", " javascript:alert(1)", "data:text/html,x", "file:///etc", "vbscript:x", "/x", ""]) expect(LinkUrlSchema.safeParse(url).success).toBe(false);
+  for (const url of ["zed://ssh/x", "vscode://vscode-remote/x", "delta://thread/x"]) expect(DesktopUrlSchema.safeParse(url).success).toBe(true);
+  for (const url of ["https://linear.app/x", "javascript:alert(1)", " javascript:alert(1)", "data:text/html,x", "file:///etc", "vbscript:x", "/x", ""]) expect(DesktopUrlSchema.safeParse(url).success).toBe(false);
   expect(WebUrlSchema.safeParse("zed://x").success).toBe(false);
 });

@@ -2,13 +2,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { PrismaClient, RuntimeSessionResourceLink } from "../../../../generated/prisma/client.ts";
 import type { ServerConfig } from "../../../../lib/config.ts";
-import { PROVIDERS } from "../../../../lib/providers.ts";
 import type { AgentRuntimeLifecycleEvent, AgentSessionRuntime } from "../../../../types/runtime/index.ts";
-import { DeltaCli, type DeltaEvent, type DeltaItem } from "../../../delta-acp/delta-cli.ts";
+import type { DeltaCli, DeltaEvent, DeltaItem } from "../../../delta-acp/delta-cli.ts";
 import { publishSessionIssueUpdate } from "../sessions/issue-updates.ts";
 import { NoLinkedSourceIssueError } from "../sessions/questions.ts";
 import { advanceRuntimeEventCursor, appendRuntimeLifecycleEvent, getRuntimeEventCursor } from "../sessions/runtime-registry.ts";
-import { DELTA_APP, latestDeltaAppTurn } from "./threads.ts";
+import { DELTA_APP, deltaCli, latestDeltaAppTurn } from "./threads.ts";
 
 const TICK_MS = 1_000;
 /** Delta can send a turn's last items just after saying it's idle. */
@@ -33,7 +32,7 @@ interface Turn {
 export function startDeltaThreadWatchers(input: { prisma: PrismaClient; config: ServerConfig; runtime: AgentSessionRuntime }): () => Promise<void> {
   const watching = new Map<string, AbortController>();
   const running = new Set<Promise<void>>();
-  const delta = new DeltaCli(deltaCommand(input.config));
+  const delta = deltaCli(input.config);
   let stopped = false;
 
   const tick = async () => {
@@ -68,14 +67,6 @@ export function startDeltaThreadWatchers(input: { prisma: PrismaClient; config: 
     for (const controller of watching.values()) controller.abort();
     await Promise.all(running);
   };
-}
-
-/** The same CLI as delta-acp uses. */
-function deltaCommand(config: ServerConfig): string {
-  const command = config.acpxAgentCommands.delta ?? [];
-  const flag = command.indexOf("--delta-cli");
-  const { pathVariable, command: standard } = PROVIDERS.delta.cli;
-  return (flag >= 0 && command[flag + 1]) || process.env[pathVariable!] || standard;
 }
 
 class ThreadWatcher {

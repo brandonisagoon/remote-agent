@@ -13,8 +13,8 @@ if (command === "status") {
   console.log("not JSON");
   print({
     title: `Title of ${issue}`, status: "Todo", url: `https://linear.example.com/${issue}`,
-    closed: existsSync("closed"), ready: existsSync("ready"),
-    links: [{ label: "Zed", url: "zed://file/x", desktop: true }],
+    closed: existsSync("closed"),
+    workspace: existsSync("ready") ? { path: process.cwd(), branch: "fix", prompt: `Work on ${issue}` } : null,
   });
 } else if (command === "open") {
   appendFileSync("runs", `open ${issue} ${process.pid}\n`);
@@ -35,5 +35,5 @@ if (command === "status") {
   console.error("Linear says no: Bearer abc.def");
   process.exit(1);
 } else if (command === "unsafe") {
-  print({ title: "x", status: "Todo", url: "https://linear.example.com", closed: false, ready: true, links: [{ label: "x", url: "javascript:alert(1)" }] });
+  print({ title: "x", status: "Todo", url: "https://linear.example.com", closed: false, workspace: { path: "relative", branch: "fix", prompt: "x" } });
 }

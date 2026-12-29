@@ -20,7 +20,7 @@ export const IssueOpeningStepSchema = z.object({
 });
 export type IssueOpeningStep = z.infer<typeof IssueOpeningStepSchema>;
 
-const { id, repositoryId, issueIdentifier, state, error } = IssueOpeningResultSchema.shape;
+const { id, repositoryId, issueIdentifier, state, action, error } = IssueOpeningResultSchema.shape;
 
 /** The last time an issue was opened. Its process stays on the server. */
 export const IssueOpeningResponseSchema = z.object({
@@ -28,6 +28,7 @@ export const IssueOpeningResponseSchema = z.object({
   repositoryId,
   issueIdentifier,
   state,
+  action,
   steps: z.array(IssueOpeningStepSchema),
   error,
   startedAt: z.iso.datetime(),

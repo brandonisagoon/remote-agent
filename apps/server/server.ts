@@ -13,6 +13,7 @@ import { startRuntimeEventProjection } from "./services/sessions/runtime-events/
 import { remoteAgentMcpServer } from "./mcp/register.ts";
 import { startControlSocket } from "./control-socket.ts";
 import { startDeltaThreadWatchers } from "./services/delta/thread-watcher.ts";
+import { startIssueOpenings } from "./services/issues/index.ts";
 import { startInstructionDelivery } from "./services/sessions/inbox.ts";
 import { recoverCrashedTurns, takeOverFromHost } from "./services/sessions/interrupted-turns.ts";
 import { stopRepositoryCommands } from "./services/launches/repository-command.ts";
@@ -52,6 +53,8 @@ const stopProjection = startRuntimeEventProjection({
   runtime: agentRuntime,
 });
 
+const stopIssueOpenings = startIssueOpenings({ prisma, config, runtime: agentRuntime });
+
 const app = createApp({ config, agentRuntime, prisma });
 const localApp = createApp({ config, agentRuntime, prisma, trustLocal: true });
 const stopCloseCleanup = startCloseCleanup({ prisma, config, runtime: agentRuntime });
@@ -84,6 +87,7 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`Received ${signal}, shutting down`);
   stopInstructionDelivery();
   stopPlacementDelivery();
+  await stopIssueOpenings();
   await stopDeltaThreadWatchers();
   const cleanupStopped = stopCloseCleanup();
   await stopRepositoryCommands();

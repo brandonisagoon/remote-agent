@@ -12,7 +12,7 @@ export function webAppCorsMiddleware({ origin }: WebAppConfig): MiddlewareHandle
   return cors({
     origin: (requested) => (requested === origin ? origin : null),
     allowMethods: ["GET", "POST"],
-    allowHeaders: ["Authorization"],
+    allowHeaders: ["Authorization", "Content-Type"],
     maxAge: 600,
   });
 }

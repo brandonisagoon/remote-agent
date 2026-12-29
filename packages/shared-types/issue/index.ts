@@ -1,5 +1,15 @@
 import { z } from "zod";
 
+import { IssueActionSchema, type IssueAction } from "../generated/schemas/enums/IssueAction.schema";
+
+// ============================================
+// Enums
+// ============================================
+
+/** What to do with an issue, once it has been set up. set_up: nothing more. */
+export { IssueActionSchema };
+export type { IssueAction };
+
 // ============================================
 // Identifiers and links
 // ============================================
@@ -12,7 +22,7 @@ export const IssueIdentifierSchema = z.string().max(32).regex(/^[A-Z][A-Z0-9]*-\
 
 const WEB_PROTOCOLS = ["http:", "https:"];
 /** Apps that open an issue's worktree or thread. */
-const DESKTOP_PROTOCOLS = ["zed:", "delta:"];
+const DESKTOP_PROTOCOLS = ["delta:", "zed:", "vscode:", "cursor:"];
 
 function hasProtocol(value: string, protocols: string[]): boolean {
   try {
@@ -24,24 +34,13 @@ function hasProtocol(value: string, protocols: string[]): boolean {
 
 /** A repository's command supplies these, and a browser follows them, so `javascript:` and the like are refused. */
 export const WebUrlSchema = z.string().max(4096).refine((value) => hasProtocol(value, WEB_PROTOCOLS), "must be an http(s) URL");
-export const LinkUrlSchema = z.string().max(4096).refine(
-  (value) => hasProtocol(value, [...WEB_PROTOCOLS, ...DESKTOP_PROTOCOLS]),
-  "must be an http(s), zed or delta URL",
-);
-
-export const IssueLinkSchema = z.object({
-  label: z.string().min(1).max(64),
-  url: LinkUrlSchema,
-  /** Only opens on a computer. */
-  desktop: z.boolean().optional(),
-});
-export type IssueLink = z.infer<typeof IssueLinkSchema>;
+export const DesktopUrlSchema = z.string().refine((value) => hasProtocol(value, DESKTOP_PROTOCOLS), "must be a link to a desktop app");
 
 // ============================================
 // Response Schemas
 // ============================================
 
-/** closed: nothing to start. new: not started. running: being opened. failed: opening it stopped. ready: it can be worked on. */
+/** closed: nothing to start. new: not set up. running: being opened. failed: opening it stopped. ready: it can be worked on. */
 export const IssueStateSchema = z.enum(["closed", "new", "running", "failed", "ready"]);
 export type IssueState = z.infer<typeof IssueStateSchema>;
 
@@ -56,3 +55,14 @@ export const IssueResponseSchema = z.object({
   state: IssueStateSchema,
 });
 export type IssueResponse = z.infer<typeof IssueResponseSchema>;
+
+/** A desktop app that can open the issue. */
+export const IssueAppResponseSchema = z.object({
+  name: z.string().min(1).max(64),
+  /** What to ask for when there's no `url` yet. */
+  action: IssueActionSchema,
+  url: DesktopUrlSchema.nullable(),
+  /** Writes the starter prompt in the app, unsent. Only for apps whose `url` can't do that, and until an agent has started. */
+  promptUrl: DesktopUrlSchema.nullable(),
+});
+export type IssueAppResponse = z.infer<typeof IssueAppResponseSchema>;
