@@ -9,6 +9,7 @@ import type { ServerConfig } from "../../../lib/config.ts";
 import type { PrismaClient } from "../../../generated/prisma/client.ts";
 import type { AgentSessionRuntime } from "../../../types/runtime/index.ts";
 import { RemoteAgentAcpAgent } from "./agent.ts";
+import type { SharedTurns } from "./shared-turns.ts";
 import { TurnFollower } from "./turn-follower.ts";
 
 async function socketIsLive(socketPath: string): Promise<boolean> {
@@ -26,6 +27,7 @@ export async function startAcpIpcServer(input: {
   config: ServerConfig;
   runtime: AgentSessionRuntime;
   prisma: PrismaClient;
+  shared?: SharedTurns;
 }): Promise<{ close(): Promise<void> }> {
   // Before anything is awaited, or it misses the start of a turn that the agent host sends again.
   const turns = new TurnFollower(input.prisma, input.runtime);
@@ -50,12 +52,17 @@ export async function startAcpIpcServer(input: {
       Writable.toWeb(socket),
       Readable.toWeb(socket) as unknown as ReadableStream<Uint8Array>,
     );
-    new acp.AgentSideConnection(
-      (client) => new RemoteAgentAcpAgent(client, input.runtime, input.config, turns),
-      stream,
-    );
+    let unsubscribe: (() => void) | undefined;
+    new acp.AgentSideConnection((client) => {
+      const agent = new RemoteAgentAcpAgent(client, input.runtime, input.config, turns, input.shared);
+      unsubscribe = input.shared?.subscribe((update) => agent.showOther(update));
+      return agent;
+    }, stream);
     sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
+    socket.once("close", () => {
+      sockets.delete(socket);
+      unsubscribe?.();
+    });
   });
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {

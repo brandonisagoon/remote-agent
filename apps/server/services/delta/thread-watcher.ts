@@ -4,6 +4,7 @@ import type { PrismaClient, RuntimeSessionResourceLink } from "../../../../gener
 import type { ServerConfig } from "../../../../lib/config.ts";
 import type { AgentRuntimeLifecycleEvent, AgentSessionRuntime } from "../../../../types/runtime/index.ts";
 import type { DeltaCli, DeltaEvent, DeltaItem } from "../../../delta-acp/delta-cli.ts";
+import type { SharedTurns } from "../../acp/shared-turns.ts";
 import { publishSessionIssueUpdate } from "../sessions/issue-updates.ts";
 import { NoLinkedSourceIssueError } from "../sessions/questions.ts";
 import { advanceRuntimeEventCursor, appendRuntimeLifecycleEvent, getRuntimeEventCursor } from "../sessions/runtime-registry.ts";
@@ -29,7 +30,7 @@ interface Turn {
 }
 
 /** Watches the Delta thread of every open session, for turns that were started in the Delta app. */
-export function startDeltaThreadWatchers(input: { prisma: PrismaClient; config: ServerConfig; runtime: AgentSessionRuntime }): () => Promise<void> {
+export function startDeltaThreadWatchers(input: { prisma: PrismaClient; config: ServerConfig; runtime: AgentSessionRuntime; shared?: SharedTurns }): () => Promise<void> {
   const watching = new Map<string, AbortController>();
   const running = new Set<Promise<void>>();
   const delta = deltaCli(input.config);
@@ -50,7 +51,7 @@ export function startDeltaThreadWatchers(input: { prisma: PrismaClient; config: 
       if (watching.has(link.id)) continue;
       const controller = new AbortController();
       watching.set(link.id, controller);
-      const run = new ThreadWatcher(input.prisma, input.runtime, delta, link).run(controller.signal);
+      const run = new ThreadWatcher(input.prisma, input.runtime, delta, link, input.shared).run(controller.signal);
       running.add(run);
       void run.finally(() => running.delete(run));
     }
@@ -82,6 +83,8 @@ class ThreadWatcher {
   private live = false;
   private positioned = false;
   private work = Promise.resolve();
+  /** The turn that open clients are being sent, and how much of each reply they have. Kept when the watch restarts. */
+  private showing: { turnId: string; follows: boolean; sent: Map<string, number> } | null = null;
   private report = () => {};
 
   constructor(
@@ -89,6 +92,7 @@ class ThreadWatcher {
     private readonly runtime: AgentSessionRuntime,
     private readonly delta: DeltaCli,
     private readonly link: RuntimeSessionResourceLink,
+    private readonly shared?: SharedTurns,
   ) {}
 
   private get sessionId() { return this.link.runtimeSessionId; }
@@ -191,11 +195,32 @@ class ThreadWatcher {
     }
     for (let turn = this.turns[0]; turn; turn = this.turns[0]) {
       if (turn.asked !== null && !turn.reported) await this.started(turn);
+      if (turn.asked !== null) this.show(turn, turn.asked);
       const over = this.settled && (this.current === null || (this.current.id !== null && this.current.id !== turn.id));
       if (!over) return;
       if (turn.asked !== null) await this.ended(turn, turn.asked);
       await advanceRuntimeEventCursor(this.prisma, { ...this.cursor, sourceCursor: turn.id, generation: 0n });
       this.turns.shift();
+    }
+  }
+
+  /** Sends open clients what they don't have yet of a turn. */
+  private show(turn: Turn, asked: string): void {
+    const { shared, sessionId } = this;
+    if (!shared) return;
+    const turnId = `${DELTA_APP}${sessionId}:${turn.id}`;
+    if (this.showing?.turnId !== turnId) {
+      const follows = shared.start({ sessionId, turnId, startedAt: turn.startedAt ?? 0, asked });
+      this.showing = { turnId, follows, sent: new Map() };
+    }
+    const { follows, sent } = this.showing;
+    if (!follows) return;
+    for (const [id, reply] of turn.replies) {
+      const text = reply.slice(sent.get(id) ?? 0);
+      if (!text) continue;
+      const separator = sent.size && !sent.has(id) ? "\n\n" : "";
+      sent.set(id, reply.length);
+      shared.send({ sessionId, turnId, first: false, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: separator + text } } });
     }
   }
 

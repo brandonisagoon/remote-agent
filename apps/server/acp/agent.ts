@@ -16,6 +16,7 @@ import type {
   AgentSessionRuntime,
 } from "../../../types/runtime/index.ts";
 import { acpLog } from "./log.ts";
+import type { SharedTurns, SharedUpdate } from "./shared-turns.ts";
 import { TURN_INTERRUPTED } from "../services/sessions/turn-ids.ts";
 import { noteReceived, ReceivedSchema, type Received, type TurnFollower } from "./turn-follower.ts";
 
@@ -123,13 +124,27 @@ export class RemoteAgentAcpAgent implements acp.Agent {
   private clientName = "ACP client";
   private readonly activeTurns = new Map<string, AgentRuntimeTurn>();
   private readonly openPrompts = new Map<string, AbortController>();
+  /** Sessions the client is showing. */
+  private readonly opened = new Set<string>();
+  /** The turns this client started, which its prompts are answered with. */
+  private readonly ownTurns = new Set<string>();
+  /** The turn from elsewhere that each session is being sent. */
+  private readonly otherTurns = new Map<string, string>();
 
   constructor(
     private readonly connection: acp.AgentSideConnection,
     private readonly runtime: AgentSessionRuntime,
     private readonly config: ServerConfig,
     private readonly turns?: TurnFollower,
+    private readonly shared?: SharedTurns,
   ) {}
+
+  /** Shows what was asked and answered elsewhere, from the start of a turn or not at all. */
+  showOther({ sessionId, turnId, first, update }: SharedUpdate): void {
+    if (first && this.opened.has(sessionId) && !this.ownTurns.has(turnId)) this.otherTurns.set(sessionId, turnId);
+    if (this.otherTurns.get(sessionId) !== turnId) return;
+    void this.sendUpdate(sessionId, { update }, { remoteAgentOtherTurn: true }).catch(() => undefined);
+  }
 
   async initialize(
     params: acp.InitializeRequest,
@@ -207,6 +222,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
         },
       });
     }
+    this.opened.add(session.id);
     this.publishUsageAfterSetup(session);
     return {
       configOptions: this.configOptions(session),
@@ -219,6 +235,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     params: acp.ResumeSessionRequest,
   ): Promise<acp.ResumeSessionResponse> {
     const session = await this.requireSession(params.sessionId);
+    this.opened.add(session.id);
     this.publishUsageAfterSetup(session);
     return {
       configOptions: this.configOptions(session),
@@ -230,6 +247,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
   async closeSession(
     params: acp.CloseSessionRequest,
   ): Promise<acp.CloseSessionResponse> {
+    this.opened.delete(params.sessionId);
     if ((await this.runtime.getSession(params.sessionId))?.status === "closed") return {};
     await this.runtime.close(params.sessionId, `Closed by ${this.clientName}`);
     return {};
@@ -320,6 +338,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     // From the start, because a cancel can arrive before there's a turn to cancel.
     const cancel = new AbortController();
     this.openPrompts.set(params.sessionId, cancel);
+    this.opened.add(params.sessionId);
     try {
       return await this.runPrompt(params, message, cancel.signal);
     } finally {
@@ -351,6 +370,8 @@ export class RemoteAgentAcpAgent implements acp.Agent {
       }
       if (cancelled.aborted) return this.promptResponse({ status: "cancelled" });
       const turn = this.runtime.startTurn({ requestId, sessionId: params.sessionId, text: message, mode: "prompt", onElicitation });
+      this.ownTurns.add(turn.requestId);
+      this.shared?.prompted(turn.requestId, message);
       const ran = await this.runTurn(params.sessionId, turn);
       // The agent host stopped, but this server didn't, and it continues the turn.
       const goesOn = this.turns && this.runtime.turnsOutliveServer && ran.result.stopReason === TURN_INTERRUPTED && !this.connection.signal.aborted;
@@ -380,7 +401,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     }
   }
 
-  private async sendUpdate(sessionId: string, event: Pick<AgentRuntimeUpdateEvent, "update"> & { id?: string }): Promise<void> {
+  private async sendUpdate(sessionId: string, event: Pick<AgentRuntimeUpdateEvent, "update"> & { id?: string }, meta?: Record<string, unknown>): Promise<void> {
     const update = event.update.sessionUpdate === "config_option_update"
       ? {
           sessionUpdate: "config_option_update" as const,
@@ -393,7 +414,7 @@ export class RemoteAgentAcpAgent implements acp.Agent {
     await this.connection.sessionUpdate({
       sessionId,
       update,
-      ...(event.id ? { _meta: { remoteAgentUpdateId: event.id } } : {}),
+      ...(event.id || meta ? { _meta: { ...meta, ...(event.id ? { remoteAgentUpdateId: event.id } : {}) } } : {}),
     });
   }
 
