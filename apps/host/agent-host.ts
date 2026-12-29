@@ -72,15 +72,19 @@ function textFromUserMessage(message: unknown): string | null {
   return parts.length ? parts.join("\n") : null;
 }
 
-function textFromAgentMessage(message: unknown): string | null {
+function fromAgentMessage(message: unknown): AgentRuntimeMessage | null {
   if (!message || typeof message !== "object" || !("Agent" in message)) return null;
-  const agent = (message as { Agent?: { content?: unknown[] } }).Agent;
-  const parts = (agent?.content ?? []).flatMap((item) => {
+  const content = (message as { Agent?: { content?: unknown[] } }).Agent?.content ?? [];
+  const textOf = (items: unknown[]) => items.flatMap((item) => {
     if (!item || typeof item !== "object" || !("Text" in item)) return [];
     const value = (item as { Text?: unknown }).Text;
     return typeof value === "string" ? [value] : [];
-  });
-  return parts.length ? parts.join("\n") : null;
+  }).join("\n");
+  const text = textOf(content);
+  if (!text) return null;
+  const lastTool = content.map((item) => Boolean(item) && typeof item === "object" && "ToolUse" in item!).lastIndexOf(true);
+  const final = textOf(content.slice(lastTool + 1));
+  return { role: "agent", text, ...(final.trim() && final !== text ? { final } : {}) };
 }
 
 function configOptionsFromStatus(value: unknown): SessionConfigOption[] {
@@ -414,8 +418,8 @@ export class AcpxAgentHost implements AgentHost {
     for (const message of saved) {
       const user = textFromUserMessage(message);
       if (user) messages.push({ role: "user", text: user });
-      const agent = textFromAgentMessage(message);
-      if (agent) messages.push({ role: "agent", text: agent });
+      const agent = fromAgentMessage(message);
+      if (agent) messages.push(agent);
     }
     return messages;
   }

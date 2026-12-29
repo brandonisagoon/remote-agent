@@ -112,6 +112,22 @@ async function launchAndAnswer(extra: object = {}): Promise<string> {
 }
 
 describe("a Delta session", () => {
+  test("a turn's output is what the agent said last, and its history has everything", async () => {
+    const sessionId = await launchAndAnswer();
+    const enqueued = runtime.enqueue({ sessionId, text: "Look into it", requestId: "look" });
+    await sent(2);
+    emit(
+      { type: "turn", state: "running", turn_id: "u" },
+      { type: "item", item: { id: "u-1", kind: "agent_message", content: { text: "I'm checking." } } },
+      { type: "item", item: { id: "u-2", kind: "tool_call", content: { toolCallId: "tool", title: "Read", kind: "read", status: "completed" } } },
+      { type: "item", item: { id: "u-3", kind: "agent_message", content: { text: "Nothing is wrong." } } },
+      { type: "turn", state: "idle", turn_id: null },
+    );
+    await enqueued;
+    await until(async () => (await runtime.output(sessionId)) === "Nothing is wrong.");
+    expect((await runtime.history(sessionId)).at(-1)!.text).toContain("I'm checking.");
+  }, 20_000);
+
   test("launches with its model and returns the thread, which it saves as a link", async () => {
     const response = await launch("delta", { model: "anthropic/claude-opus-5" });
     const body = (await response.json()) as { sessionId: string; deltaThreadId: string };

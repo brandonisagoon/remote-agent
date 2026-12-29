@@ -900,11 +900,12 @@ export class AcpxSessionRuntime implements AgentSessionRuntime {
     } finally { this.recoveringSessions.delete(sessionId); }
   }
 
+  /** The agent's last message, without what it said between tool calls. */
   async output(sessionId: string): Promise<string | null> {
     const messages = await this.history(sessionId);
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
-      if (message?.role === "agent") return message.text;
+      if (message?.role === "agent") return message.final ?? message.text;
     }
     return null;
   }
