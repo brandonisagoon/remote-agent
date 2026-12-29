@@ -341,7 +341,7 @@ describe("linking a thread that's already running", () => {
     await until(async () => (await runtime.getSession(next))?.status === "active");
     await Bun.sleep(500);
     expect((await request(`/api/sessions/${next}/close`, {})).status).toBe(200);
-    expect(calls("thread").map((args) => args[1]).filter((name) => ["stop", "send", "delete", "archive"].includes(name!))).toEqual([]);
+    expect(calls("thread").filter(([, name, thread]) => thread === "main-thread" && ["stop", "send", "delete", "archive"].includes(name!))).toEqual([]);
   }, 20_000);
 
   test("closing during an answer stops that answer only", async () => {

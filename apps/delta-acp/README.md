@@ -23,7 +23,7 @@ in `providers.delta.command`.
 Delta only accepts a message from a thread whose agent is in the middle of a turn; it can't send one as a
 person yet. So each session also has a **sender thread**, "delta-acp message sender". delta-acp records a
 short turn in it around each send. Delta requires a recorded thread to be uploaded, so the sender is uploaded
-as private. It holds only those turn markers, never messages. Deleting it breaks sending in that session.
+as private. It's archived, which doesn't stop it from sending. It holds only those turn markers, never messages. Deleting it breaks sending in that session.
 
 In the session's thread our messages appear as agent messages from the sender. That is also how to tell them
 from messages typed in the Delta app: in `delta thread watch`, ours are `cross_agent_message` items whose text
