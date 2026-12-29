@@ -46,6 +46,8 @@ export interface AgentRuntimeUsage {
 export interface AgentRuntimeMessage {
   role: "user" | "agent";
   text: string;
+  /** The part of an agent's text after its last tool call, if that leaves something out. */
+  final?: string;
 }
 
 export type AgentRuntimeUpdateEvent = {
