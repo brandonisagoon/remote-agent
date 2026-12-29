@@ -53,7 +53,13 @@ export async function runIssueAction({ prisma, config, runtime, repositoryId, is
   if (agent && (agent.started || action === "create_thread")) return;
 
   const { path: cwd, branch, prompt } = workspace;
-  const threadId = await createDeltaThread(config, { title: `${issue}: ${title}`, cwd, draft: action === "create_thread" ? prompt : undefined });
+  const start = (sessionId: string) => queueInstruction(prisma, {
+    // An agent from the template was told to wait.
+    sessionId, text: config.deltaTemplate ? `Go ahead.\n\n${prompt}` : prompt, requestId: `issue-start:${sessionId}`,
+  });
+  if (agent && config.deltaTemplate) return void await start(agent.sessionId);
+
+  const threadId = await createDeltaThread(config, { title: `${issue}: ${title}`, cwd, prompt, draft: action === "create_thread" });
   let sessionId: string;
   try {
     ({ sessionId } = await linkSession({
@@ -65,7 +71,7 @@ export async function runIssueAction({ prisma, config, runtime, repositoryId, is
     throw error;
   }
   if (action === "create_thread") return;
-  await queueInstruction(prisma, { sessionId, text: prompt, requestId: `issue-start:${sessionId}` });
+  await start(sessionId);
   // It only had the prompt waiting in it, which would otherwise be offered a second time.
   if (agent?.threadId) await archiveDeltaThread(config, agent.threadId);
 }

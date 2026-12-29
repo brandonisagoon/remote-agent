@@ -247,6 +247,16 @@ describe("readConfig", () => {
     writeConfig(value);
     expect(readConfig().acp.providerId).toBe("delta");
     expect(readConfig().acpxAgentCommands).toEqual({ delta: ["delta-acp", "--organization", "org"] });
+    expect(readConfig().deltaTemplate).toBeUndefined();
+
+    const template = { thread: "thread-1", email: "me@example.com" };
+    value.providers.delta = { template };
+    writeConfig(value);
+    expect(readConfig().deltaTemplate).toEqual(template);
+    value.providers.delta = { template: { thread: "thread-1" } };
+    writeConfig(value);
+    expect(() => readConfig()).toThrow();
+    value.providers.delta = {};
 
     value.connections["linear-main"].router = { providerId: "delta" };
     writeConfig(value);

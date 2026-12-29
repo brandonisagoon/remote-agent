@@ -3,7 +3,7 @@
 `apps/web` opens a repository's issue from any device. `/open?repository=<id>&issue=<ID>` is a command bar with these options:
 
 - **Start Background Task** gives the issue to an agent, in a Delta thread, without opening an app.
-- **Open in Delta** and **Open in Zed** (or the connection's other `editors`) open it there, with the same prompt written but not sent.
+- **Open in Delta** and **Open in Zed** (or the connection's other `editors`) open it there, with the same prompt, and wait for you to start it.
 - **Open Local Preview** opens the issue's app, signed in.
 
 They all take the same path: the server runs the repository's `open` command unless the issue is already set up, then does what was chosen. The repository decides what setting up means and what an agent is told. The server owns the agent: it makes the Delta thread, links it to the issue as its session, and sends the prompt. An issue has one thread, and gets the prompt once. After an agent has started, opening the issue shows its work. Once there's a thread, comments on the issue go to it, if the repository has a workflow for that.
@@ -11,6 +11,19 @@ They all take the same path: the server runs the repository's `open` command unl
 No link opens a project in Zed and also writes a prompt, and Zed drops a prompt that arrives while it's still connecting. So after Open in Zed, the bar offers **Add Prompt in Zed**.
 
 The Delta options need `"delta": {}` in the machine config's `providers`, and a connection that has the repository.
+
+### The agent in Delta
+
+By default the thread has Delta's own agent, and Open in Delta leaves the prompt in it as an unsent message. For another agent, such as Claude Code, make a **template thread**:
+
+1. In Delta on the server's computer, make a thread without a project. Choose the agent and this computer as its runner, send it a message, and check that it answers. You can archive it.
+2. Add its ID, and the email you sign in to Delta with, to the machine config, then run `remote-agent restart`:
+
+```json
+{ "providers": { "delta": { "template": { "thread": "ksQQ...", "email": "you@example.com" } } } }
+```
+
+Delta can't be told which agent or runner a new thread gets, but a thread started from another one gets both from it. That only works while the other one's agent is busy, so the server first has the template run a short command. The new agent is told the prompt and to wait. Open in Delta leaves it waiting, and Start Background Task tells it to go. The email is only used to upload the thread to your account, so that its link opens on your other computers.
 
 One server and one web app serve every repository. The address says which one, so adding a repository only takes its own config.
 

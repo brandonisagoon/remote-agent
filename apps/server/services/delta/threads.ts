@@ -6,6 +6,7 @@ import type { ServerConfig } from "../../../../lib/config.ts";
 import { PROVIDERS } from "../../../../lib/providers.ts";
 import { DeltaCli } from "../../../delta-acp/delta-cli.ts";
 import { attachWorktrees, mountEnv } from "../../../delta-acp/worktrees.ts";
+import { startFromTemplate } from "./template.ts";
 
 const POLL_MS = 200;
 
@@ -51,17 +52,26 @@ export function deltaCli(config: Pick<ServerConfig, "acpxAgentCommands">): Delta
   return new DeltaCli(deltaOption(config, "--delta-cli") || process.env[pathVariable!] || standard);
 }
 
-/** Makes a thread with the files in `cwd`, without starting its agent. `draft` waits in it as an unsent message. */
+const WAIT = "Don't start yet. Reply with one short line saying you're ready, then wait until you're told to go.";
+
+/**
+ * Makes a thread with the files in `cwd`, whose agent hasn't started on `prompt`.
+ *
+ * With a template, the agent has been told the prompt and is waiting to go. Without one, it's Delta's own agent and
+ * the thread is empty, or has the prompt as an unsent message if `draft`.
+ */
 export async function createDeltaThread(
-  config: Pick<ServerConfig, "acpxAgentCommands" | "installRoot">,
-  { title, draft, cwd }: { title: string; draft?: string; cwd: string },
+  config: Pick<ServerConfig, "acpxAgentCommands" | "installRoot" | "deltaTemplate">,
+  { title, prompt, draft, cwd }: { title: string; prompt: string; draft: boolean; cwd: string },
 ): Promise<string> {
   const delta = deltaCli(config);
+  const organization = deltaOption(config, "--organization") || process.env.DELTA_ACP_ORGANIZATION;
+  const { deltaTemplate: template } = config;
   await delta.checkReady();
   await mountEnv(cwd, deltaStateDir(config));
-  const threadId = await delta.createThread([`--title=${title}`, ...(draft ? [`--prompt=${draft}`] : [])], {
-    cwd, organization: deltaOption(config, "--organization") || process.env.DELTA_ACP_ORGANIZATION,
-  });
+  const threadId = template
+    ? await startFromTemplate(delta, { template, organization, title, prompt: `${prompt}\n\n${WAIT}` })
+    : await delta.createThread([`--title=${title}`, ...(draft ? [`--prompt=${prompt}`] : [])], { cwd, organization });
   try {
     await attachWorktrees(delta, cwd, threadId);
   } catch (error) {

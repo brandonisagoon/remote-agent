@@ -151,6 +151,7 @@ its own Homebrew tap (`Formula/`) and Scoop bucket (`bucket/`).
   `/api/issues` runs the repository's own `issues.status`, `open` and `app`
   commands. The repository sets an issue up and says what an agent is told;
   `agent.ts` owns the Delta thread, its session and sending that prompt once.
+  With `providers.delta.template`, `services/delta/template.ts` starts the thread from another one to get its agent and runner.
   Every option takes that one path. An `open` runs in its own process group and outlives the server:
   `IssueOpening` has its process ID and start time, and its output is read from
   files. Never add it to what `stopRepositoryCommands` stops. These are the only
