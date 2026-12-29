@@ -306,6 +306,18 @@ describe("delivery deduplication", () => {
     expect(await prisma.webhookReceipt.count()).toBe(2);
   });
 
+  test("a second delivery of a handled comment isn't left waiting for a run", async () => {
+    await post(commentPayload(), { deliveryId: "d-1" });
+    await Promise.all(dispatches);
+    const second = await post(commentPayload(), { deliveryId: "d-2" });
+
+    expect(await second.json()).toMatchObject({ duplicate: true });
+    expect(await prisma.webhookReceipt.findFirst({ where: { deliveryId: "d-2" } })).toMatchObject({
+      status: "ignored", detail: "comment_already_handled",
+    });
+    expect(dispatches).toHaveLength(1);
+  });
+
   test("requires the Linear-Delivery header", async () => {
     const response = await post(commentPayload(), { deliveryId: null });
     expect(response.status).toBe(400);

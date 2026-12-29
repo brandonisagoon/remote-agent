@@ -304,12 +304,17 @@ export async function handleCommentWebhook(input: {
       await tx.runtimeSourceMessage.updateMany({ where: { id: source.id, state: "routing", sessionId: null }, data: { state: "unrouted", detail,
         replyBody: "I couldn't deliver this comment because its owning session is unavailable or ambiguous. No new task was started.", projectionPending: true } });
   }
-  return { receipt, source };
+  // Another delivery of the comment was handled first, so nothing will run for this one.
+  const alreadyHandled = accepted && source !== null && source.state !== "routing";
+  if (alreadyHandled && !input.resumeRouting) {
+    await tx.webhookReceipt.update({ where: { id: receipt.id }, data: { status: "ignored", detail: "comment_already_handled" } });
+  }
+  return { receipt, source, alreadyHandled };
   });
   if (!recorded) return { kind: "duplicate" };
   if (!accepted) return { kind: "ignored", reason: detail! };
-  const { receipt, source } = recorded;
-  if (source && source.state !== "routing") return { kind: "duplicate" };
+  const { receipt, source, alreadyHandled } = recorded;
+  if (alreadyHandled) return { kind: "duplicate" };
 
   void dispatchEvent({
     prisma,
