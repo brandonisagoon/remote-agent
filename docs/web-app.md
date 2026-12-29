@@ -4,7 +4,7 @@
 
 - **Start Background Task** gives the issue to an agent, in a Delta thread, without opening an app.
 - **Open in Delta** and **Open in Zed** (or the connection's other `editors`) open it there, with the same prompt, and wait for you to start it.
-- **Open Local Preview** opens the issue's app, signed in.
+- **Open Local Preview** opens the issue's app in a new tab, signed in.
 
 They all take the same path: the server runs the repository's `open` command unless the issue is already set up, then does what was chosen. The repository decides what setting up means and what an agent is told. The server owns the agent: it makes the Delta thread, links it to the issue as its session, and sends the prompt. An issue has one thread, and gets the prompt once. After an agent has started, opening the issue shows its work. Once there's a thread, comments on the issue go to it, if the repository has a workflow for that.
 
