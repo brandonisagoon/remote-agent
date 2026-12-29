@@ -50,6 +50,9 @@ Comments that were posted through an OAuth app, such as Linear's MCP, aren't
 delivered by a comment workflow or a registered thread. Agents post that way as
 their user, so they would be sent their own comments.
 
+A repository whose own tooling posts comments as a user lists how those start in
+`toolingComments`. They aren't delivered either.
+
 No comment workflow or reaction mapping is added to an existing repository by
 default. Existing managed-owner and registered-thread continuations remain
 available. Existing issue workflows are unchanged. Comments by the

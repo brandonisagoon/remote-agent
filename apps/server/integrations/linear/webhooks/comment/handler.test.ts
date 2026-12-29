@@ -238,6 +238,17 @@ test("mentioning the agent that builds asks for that, whoever has the issue or t
   expect(dispatch).toHaveBeenCalledTimes(2);
 });
 
+test("comments by the repository's own tooling aren't delivered, even in a registered thread or when they're edited", async () => {
+  const session = await linkedSession();
+  await registerThread(db.prisma, { provider: "linear", connectionId: config.activeConnectionId, runtimeSessionId: session.id, threadRootCommentId: "env", relationship: "thread" });
+  const scoped = linkedIssuesConfig();
+  scoped.repository.toolingComments = ["**Env for this issue**"];
+  const env = comment({ id: "env", body: "**Env for this issue**\n\nSetting it up…" });
+  expect(await receive(env, "posted", scoped)).toEqual({ kind: "ignored", reason: "self_authored" });
+  expect(await receive({ ...env, action: "update" }, "edited", scoped)).toEqual({ kind: "ignored", reason: "self_authored" });
+  expect(await receive(comment({ id: "about", body: "Is the **Env for this issue** ready?" }), "about", scoped)).toMatchObject({ kind: "accepted" });
+});
+
 test("a comment whose agent is still being started isn't handled again", async () => {
   let finish!: () => void;
   dispatch.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));

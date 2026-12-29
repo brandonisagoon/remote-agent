@@ -209,7 +209,7 @@ export async function handleCommentWebhook(input: {
     return queueOwnerComment({ ...input, nativeReport, sessionId: direct.primary.id });
   }
   const authorId = data.userId ?? data.user?.id ?? null;
-  const selfAuthored = isAgentUser(config, authorId);
+  const selfAuthored = isAgentUser(config, authorId) || Boolean(config.repository.toolingComments?.some((start) => data.body.startsWith(start)));
   const linked = !selfAuthored && data.issue ? await linkedSession(prisma, config, data.issue.identifier) : null;
   // Reading the comment is only worth it if a mention would do something.
   const mayStart = !selfAuthored && Boolean(data.issue) && Object.values(config.repository.workflows)
