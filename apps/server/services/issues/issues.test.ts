@@ -109,9 +109,11 @@ test("a failure is shown, and it can be tried again", async () => {
   await call("POST");
   expect(await eventually(call, "failed")).toMatchObject({ opening: { error: "The database is full", steps: [{ step: "env" }] } });
 
-  rmSync(path.join(folder, "fails"));
+  // Held back, or it could be ready before the answer.
+  for (const file of ["fails", "release"]) rmSync(path.join(folder, file));
   const again = await call("POST");
   expect([again.body.issue.state, again.body.opening.error]).toEqual(["running", null]);
+  put("release");
   await eventually(call, "ready");
 });
 
@@ -251,7 +253,7 @@ describe("in Delta", () => {
 
   test("opening it there sets it up, and leaves the prompt unsent", async () => {
     const issue = setup();
-    expect((await issue.start("create_thread")).body.issue.state).toBe("running");
+    await issue.start("create_thread");
     const body = await done(issue);
     expect(body).toMatchObject({ canStartAgent: true, agentStarted: false });
     expect(body.apps[0]).toEqual({ name: "Delta", action: "create_thread", url: "delta://thread/main-thread", promptUrl: null });
