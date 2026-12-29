@@ -27,6 +27,8 @@ test.each([
   { on: "comment.created", deliver: "start-session", skill: { skillset: "implement" } },
   { on: "comment.created", deliver: "queue-session", skill: { skillset: "implement" } },
   { on: "comment.created", deliver: "queue-session", skill: { skillset: "", flags: ["ignored-policy"] } },
+  { on: "comment.created", deliver: "start-thread" },
+  { on: "comment.created", deliver: "start-thread", when: [{ "comment.mentionsAgent": ["true"] }, { "comment.action": ["create"] }] },
   { on: "issue.reaction", deliver: "steer-session", skill: { skillset: "implement" } },
   { on: "issue.reaction", deliver: "start-session" },
 ])("invalid or unbounded conversation policy is rejected: %j", (workflow) => {

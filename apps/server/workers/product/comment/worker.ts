@@ -3,7 +3,10 @@ import {
   type DispatchEvent,
   type Worker,
 } from "../../../../../types/dispatcher/index.ts";
+import { redactCredentials } from "../../../../../lib/redact.ts";
 import { fetchCommentContext } from "../../../integrations/linear/comment-context.ts";
+import { createThreadedIssueComment } from "../../../integrations/linear/comments.ts";
+import { startIssueThread } from "../../../services/issues/thread.ts";
 import { forwardMessage } from "../../../services/messages/index.ts";
 import {
   registerThread,
@@ -19,11 +22,15 @@ type CommentEvent = Extract<
 export interface CommentWorkerDependencies {
   forward: typeof forwardMessage;
   fetchContext: typeof fetchCommentContext;
+  startThread: typeof startIssueThread;
+  reply: typeof createThreadedIssueComment;
 }
 
 export function createCommentWorker({
   forward = forwardMessage,
   fetchContext = fetchCommentContext,
+  startThread = startIssueThread,
+  reply = createThreadedIssueComment,
 }: Partial<CommentWorkerDependencies> = {}): Worker<CommentEvent> {
   return {
     key: "product.comment",
@@ -78,7 +85,7 @@ export function createCommentWorker({
           };
 
       const threadRootCommentId = data.parentId ?? data.id;
-      const routedSessionId = event.routedSessionId ?? null;
+      let routedSessionId = event.routedSessionId ?? null;
       const answersQuestion = event.threadRelationship === "question";
 
       let message = buildCommentMessage(
@@ -95,6 +102,25 @@ export function createCommentWorker({
         message = `This answers your earlier question in this thread.
 
 ${message}`;
+      }
+
+      if (event.startsThread) {
+        try {
+          const thread = await startThread({
+            prisma: context.prisma, config: context.config, runtime: context.agentRuntime!, issue: sourceIssueIdentifier,
+            onStarted: async (threadId) => data.issue && reply(context.config.linearApiKey, {
+              issueId: data.issue.id, parentId: threadRootCommentId, body: `I'm on it, in [this Delta thread](delta://thread/${threadId}).`,
+            }),
+          });
+          routedSessionId = thread.sessionId;
+          message = `${thread.opening}${message}`;
+        } catch (error) {
+          const detail = redactCredentials(error instanceof Error ? error.message : String(error));
+          if (event.sourceMessageId) await context.prisma.runtimeSourceMessage.updateMany({ where: { id: event.sourceMessageId, state: "routing", sessionId: null }, data: {
+            state: "unrouted", detail, projectionPending: true, replyBody: `I couldn't start a thread for this. Mention me again to retry.\n\n${detail}`,
+          } });
+          return { status: "failed", detail, targetResourceId: null };
+        }
       }
 
       const result = await forward({

@@ -5,11 +5,10 @@ import type { IssueCommands, RepositoryConfig, ServerConfig } from "../../../../
 import type { IssueAppLinkResponse } from "../../contracts.ts";
 import { buildEditorDeepLink, buildEditorPromptLink } from "../../../../lib/machines/editor-link.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
-import { canUseDelta, findIssueAgent, issueConnection, runIssueAction, type IssueAgent } from "./agent.ts";
-import { askIssueCommand, IssueAppOutputSchema, IssueStatusOutputSchema, type IssueWorkspace } from "./command.ts";
+import { canUseDelta, findIssueAgent, issueConnection, runIssueAction, worksIn, type IssueAgent } from "./agent.ts";
+import { askIssueCommand, askIssueStatus, IssueAppOutputSchema, type IssueWorkspace } from "./command.ts";
 import { advanceOpenings, failedAfterSetup, findOpening, startOpening } from "./opening.ts";
 
-const STATUS_TIMEOUT_MS = 30_000;
 const ADVANCE_MS = 1000;
 const APP_TIMEOUT_MS = 5 * 60_000;
 /** Under the 60 seconds that proxies commonly allow a request. */
@@ -44,8 +43,7 @@ export interface IssueDetail {
   hasPreview: boolean;
 }
 
-const askStatus = (repository: IssueRepository, issue: string) =>
-  askIssueCommand(IssueStatusOutputSchema, [...repository.issues.status, issue], { cwd: repository.root, timeoutMs: STATUS_TIMEOUT_MS });
+const askStatus = (repository: IssueRepository, issue: string) => askIssueStatus(repository.issues, repository.root, issue);
 
 function issueState(closed: boolean, isSetUp: boolean, opening: IssueOpening | null): IssueState {
   if (opening?.state === "running") return "running";
@@ -90,7 +88,8 @@ export async function getIssue(input: Input): Promise<IssueDetail> {
   // Before asking for the status, which would otherwise be older than an opening that just ended.
   const opening = await findOpening(openingContext(input), params);
   const { title, status, url, closed, workspace } = await askStatus(repository, issue);
-  const agent = await findIssueAgent(prisma, config, params);
+  const found = await findIssueAgent(prisma, config, params);
+  const agent = found && worksIn(found, workspace) ? found : null;
   return {
     issue: { repositoryId: repository.id, identifier: issue, title, status, url, state: issueState(closed, Boolean(workspace), opening) },
     opening,

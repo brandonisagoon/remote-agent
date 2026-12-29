@@ -56,7 +56,7 @@ const RepositoryWorkflowSchema = z.object({
     skillset: z.string(),
     flags: z.array(z.string().min(1)).default([]),
   }).default({ skillset: "", flags: [] }),
-  deliver: z.enum(["start-session", "message-session", "queue-session", "steer-session"]),
+  deliver: z.enum(["start-session", "message-session", "queue-session", "start-thread", "steer-session"]),
   /** Session provider; defaults to the machine's ACP provider. */
   providerId: ProviderIdSchema.optional(),
   model: z.string().min(1).optional(),
@@ -187,11 +187,14 @@ export const RepoConfigSchema = z.object({
   for (const [workflowId, workflow] of Object.entries(settings.workflows)) {
     const conversation = workflow.on.startsWith("comment.");
     const valid = conversation
-      ? workflow.skill.skillset === "" && workflow.skill.flags.length === 0 && (workflow.on === "comment.created" ? workflow.deliver === "queue-session" : workflow.deliver === "steer-session")
+      ? workflow.skill.skillset === "" && workflow.skill.flags.length === 0 && (workflow.on === "comment.created" ? ["queue-session", "start-thread"].includes(workflow.deliver) : workflow.deliver === "steer-session")
       : workflow.skill.skillset.trim().length > 0 && ["start-session", "message-session"].includes(workflow.deliver);
-    if (!valid) context.addIssue({ code: "custom", path: ["workflows", workflowId], message: "Comment workflows deliver raw input using queue-session/steer-session; issue workflows require a skill and start-session/message-session" });
+    if (!valid) context.addIssue({ code: "custom", path: ["workflows", workflowId], message: "Comment workflows deliver raw input using queue-session/start-thread/steer-session; issue workflows require a skill and start-session/message-session" });
     if (workflow.on === "comment.reaction" && !workflow.when?.every((condition) => condition["reaction.emoji"]?.length)) {
       context.addIssue({ code: "custom", path: ["workflows", workflowId, "when"], message: "Steering requires an explicit reaction.emoji condition" });
+    }
+    if (workflow.deliver === "start-thread" && !(settings.issues && workflow.when?.every((condition) => condition["comment.mentionsAgent"]?.join() === "true"))) {
+      context.addIssue({ code: "custom", path: ["workflows", workflowId, "when"], message: 'start-thread needs the issues commands, and "comment.mentionsAgent": ["true"] in every condition' });
     }
     if (workflow.plan && workflow.deliver !== "start-session") {
       context.addIssue({ code: "custom", path: ["workflows", workflowId, "plan"], message: "plan capture requires deliver: start-session" });
@@ -438,7 +441,7 @@ export interface WorkflowConfig {
   on: "issue.state-changed" | "issue.reaction" | "comment.created" | "comment.reaction";
   when: Array<Record<string, string[]>> | null;
   skill: { skillset: string; flags: string[] };
-  deliver: "start-session" | "message-session" | "queue-session" | "steer-session";
+  deliver: "start-session" | "message-session" | "queue-session" | "start-thread" | "steer-session";
   providerId: ProviderId | null;
   model: string | null;
   plan: { captureToIssue: true; thenState: string | null } | null;

@@ -29,14 +29,14 @@ export async function mountEnv(cwd: string, logDirectory: string): Promise<void>
   }
 }
 
-export async function attachWorktrees(delta: DeltaCli, cwd: string, thread: string): Promise<void> {
-  for (const reference of await references(delta, cwd)) {
+export async function attachWorktrees(delta: DeltaCli, cwd: string, thread: string, ownFiles = false): Promise<void> {
+  for (const reference of await references(delta, cwd, ownFiles)) {
     await delta.run(["worktree", "attach", reference, "--thread", thread]);
   }
 }
 
-async function references(delta: DeltaCli, cwd: string): Promise<string[]> {
-  const file = envFile(cwd);
+async function references(delta: DeltaCli, cwd: string, ownFiles: boolean): Promise<string[]> {
+  const file = ownFiles ? undefined : envFile(cwd);
   if (file) {
     const { repos } = JSON.parse(readFileSync(file, "utf8")) as { repos?: { reference: string }[] };
     if (!repos) throw new Error(`${file} has no repos`);
@@ -45,7 +45,7 @@ async function references(delta: DeltaCli, cwd: string): Promise<string[]> {
   const git = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], { cwd, stderr: "ignore" });
   if (!git.success) return [];
   const { reference } = await delta.run<{ reference: string }>([
-    "worktree", "create", "--reuse-checkout", git.stdout.toString().trim(),
+    "worktree", "create", ...(ownFiles ? [] : ["--reuse-checkout"]), git.stdout.toString().trim(),
   ]);
   return [reference];
 }

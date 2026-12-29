@@ -1,9 +1,10 @@
 // A repository's `issues` commands, driven by files in the folder it runs in:
 //   closed, ready     what `status` says
+//   workspace-path    another workspace than that folder
 //   release           `open` waits for it, then finishes
 //   app-release       the same for `app`
 // `runs` gets a line for every `open` and `app`.
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const [command, issue] = process.argv.slice(2);
 const print = (value: unknown) => console.log(JSON.stringify(value));
@@ -14,7 +15,8 @@ if (command === "status") {
   print({
     title: `Title of ${issue}`, status: "Todo", url: `https://linear.example.com/${issue}`,
     closed: existsSync("closed"),
-    workspace: existsSync("ready") ? { path: process.cwd(), branch: "fix", prompt: `Work on ${issue}` } : null,
+    workspace: existsSync("ready") ? { path: existsSync("workspace-path") ? readFileSync("workspace-path", "utf8") : process.cwd(), branch: "fix", prompt: `Work on ${issue}` } : null,
+    threadPrompt: `Look into ${issue}`,
   });
 } else if (command === "open") {
   appendFileSync("runs", `open ${issue} ${process.pid}\n`);

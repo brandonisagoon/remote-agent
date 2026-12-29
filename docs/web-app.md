@@ -43,7 +43,7 @@ Set these in the repository's `.remote-agent.config.json`. They're read when the
 
 The server runs each one from the checkout root, without a shell, with the issue's identifier (such as `ART-1`) as the last argument. Stdout is JSON lines, and other lines are ignored. Stderr is for people: its last lines are shown when a command fails, with credentials removed.
 
-- **`status`** changes nothing and has 30 seconds. Its last line is `{"title", "status", "url", "closed", "workspace"}`. `workspace` is null until `open` has made everything, then `{"path", "branch", "prompt"}`: the checkout to work in, the branch it's on, and what an agent is told to start with.
+- **`status`** changes nothing and has 30 seconds. Its last line is `{"title", "status", "url", "closed", "workspace"}`. `workspace` is null until `open` has made everything, then `{"path", "branch", "prompt"}`: the checkout to work in, the branch it's on, and what an agent is told to start with. `threadPrompt` is optional: what an agent is told that starts [because it was mentioned](comment-delivery.md#mentions), without a workspace.
 - **`open`** makes whatever the issue needs, and must be safe to run again. It starts no agent and opens no app. It prints `{"step", "message"}` as it goes. The last step is `done`, or `error` with the reason as its message. A step named `issue` isn't shown. It's stopped after 30 minutes.
 - **`app`** is optional and has 5 minutes. Its last line is `{"url"}`, a link that opens the issue's app signed in, once.
 

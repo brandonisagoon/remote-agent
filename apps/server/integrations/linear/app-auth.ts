@@ -23,7 +23,7 @@ export function createLinearAppAuth(request: (url: string, init: RequestInit) =>
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "client_credentials", scope: "read,write", client_id: credential.clientId, client_secret: credential.clientSecret }),
+      body: new URLSearchParams({ grant_type: "client_credentials", scope: "read,write,app:mentionable", client_id: credential.clientId, client_secret: credential.clientSecret }),
     });
     if (!response.ok) throw new Error(`Linear app authentication failed (HTTP ${response.status})`);
     const parsed = TokenSchema.safeParse(await response.json());

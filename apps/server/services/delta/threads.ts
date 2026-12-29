@@ -62,18 +62,22 @@ const WAIT = "Don't start yet. Reply with one short line saying you're ready, th
  */
 export async function createDeltaThread(
   config: Pick<ServerConfig, "acpxAgentCommands" | "installRoot" | "deltaTemplate">,
-  { title, prompt, draft, cwd }: { title: string; prompt: string; draft: boolean; cwd: string },
+  { title, prompt, draft, cwd, ownFiles = false }: {
+    title: string; prompt: string; draft: boolean; cwd: string;
+    /** Gives the thread a new copy of the checkout's commit, so that its edits don't end up in `cwd`. */
+    ownFiles?: boolean;
+  },
 ): Promise<string> {
   const delta = deltaCli(config);
   const organization = deltaOption(config, "--organization") || process.env.DELTA_ACP_ORGANIZATION;
   const { deltaTemplate: template } = config;
   await delta.checkReady();
-  await mountEnv(cwd, deltaStateDir(config));
+  if (!ownFiles) await mountEnv(cwd, deltaStateDir(config));
   const threadId = template
     ? await startFromTemplate(delta, { template, organization, title, prompt: `${prompt}\n\n${WAIT}` })
     : await delta.createThread([`--title=${title}`, ...(draft ? [`--prompt=${prompt}`] : [])], { cwd, organization });
   try {
-    await attachWorktrees(delta, cwd, threadId);
+    await attachWorktrees(delta, cwd, threadId, ownFiles);
   } catch (error) {
     await archiveDeltaThread(config, threadId);
     throw error;

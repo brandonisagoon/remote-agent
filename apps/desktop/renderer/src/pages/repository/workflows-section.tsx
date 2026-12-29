@@ -80,7 +80,7 @@ export function WorkflowsSection({ value, root, repo }: { value: ServiceFile; ro
                     {workflow.skill.flags.length > 0 && `+${workflow.skill.flags.join("+")}`}
                   </div>
                   <div className="text-muted-foreground/70 text-xs">
-                    {{ "start-session": "starts a session", "message-session": "messages the session", "queue-session": "queues the comment", "steer-session": "requests active-turn steering" }[workflow.deliver]}
+                    {{ "start-session": "starts a session", "message-session": "messages the session", "queue-session": "queues the comment", "start-thread": "starts a thread for the issue", "steer-session": "requests active-turn steering" }[workflow.deliver]}
                   </div>
                 </TableCell>
                 <TableCell className="w-40 pr-4 text-right">
@@ -206,7 +206,7 @@ function WorkflowEditor({
                   entry.deliver = next === "comment.reaction" ? "steer-session" : "queue-session";
                   entry.skill = { skillset: "", flags: [] };
                   entry.plan = undefined;
-                } else if (["queue-session", "steer-session"].includes(entry.deliver)) entry.deliver = "message-session";
+                } else if (["queue-session", "start-thread", "steer-session"].includes(entry.deliver)) entry.deliver = "message-session";
               })}
             >
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
@@ -285,7 +285,8 @@ function WorkflowEditor({
             >
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {workflow.on === "comment.created" ? <SelectItem value="queue-session">Queue the original comment for its owning session</SelectItem>
+                {workflow.on === "comment.created" ? <><SelectItem value="queue-session">Queue the original comment for its owning session</SelectItem>
+                    <SelectItem value="start-thread">Start a thread for the issue when the agent is mentioned</SelectItem></>
                   : workflow.on === "comment.reaction" ? <SelectItem value="steer-session">Request steering using the original comment</SelectItem>
                   : <><SelectItem value="start-session">Start a session in a new worktree</SelectItem>
                     <SelectItem value="message-session">Message the issue's running session</SelectItem></>}

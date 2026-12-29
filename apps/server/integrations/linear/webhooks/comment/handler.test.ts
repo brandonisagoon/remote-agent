@@ -188,6 +188,47 @@ test("issue.hasSession leaves out issues that no open session works on", async (
   expect(commentRead).not.toHaveBeenCalled();
 });
 
+/** As Linear saves it. The Markdown only has a link. */
+const mentionOf = (id: string) => JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "suggestion_userMentions", attrs: { id, label: "agent" } }, { type: "text", text: " why?" }] }] });
+function mentionConfig() {
+  const scoped = linkedIssuesConfig();
+  scoped.agentUserId = "agent";
+  (scoped.repository.workflows as Record<string, WorkflowConfig>).mentions = {
+    id: "mentions", connectionId: null, on: "comment.created", when: [{ "comment.action": ["create"], "comment.mentionsAgent": ["true"] }],
+    skill: { skillset: "", flags: [] }, deliver: "start-thread", providerId: null, model: null, plan: null,
+  };
+  return scoped;
+}
+function saved(bodyData: string, type?: string) {
+  commentRead.mockResolvedValue({ id: "comment", body: "", bodyData, parentId: null, user: { id: "owner" }, sourceActor: type ? { type } : null, issue: null, documentContent: null });
+}
+
+test("mentioning the agent on an issue without a session starts a thread", async () => {
+  saved(mentionOf("agent"));
+  expect(await receive(comment(), "mention", mentionConfig())).toMatchObject({ kind: "accepted" });
+  expect(dispatch.mock.calls[0]?.[0].event).toMatchObject({ startsThread: true, sourceMessageId: expect.any(String) });
+});
+
+test("nothing else starts one", async () => {
+  for (const [name, bodyData, type] of [["someone else", mentionOf("other")], ["no mention", "{}"], ["unreadable", "{"], ["another agent", mentionOf("agent"), "oauthClient"]] as const) {
+    saved(bodyData, type);
+    expect(await receive(comment({ id: name, body: name }), name, mentionConfig())).toMatchObject({ kind: "ignored" });
+  }
+  saved(mentionOf("agent"));
+  expect(await receive({ ...comment({ id: "edit" }), action: "update" }, "edit", mentionConfig())).toMatchObject({ kind: "ignored" });
+  expect(await receive(comment({ id: "own", userId: "agent" }), "own", mentionConfig())).toMatchObject({ kind: "ignored" });
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("a mention on an issue that has a session goes to that one", async () => {
+  const session = await linkedSession();
+  saved(mentionOf("agent"));
+  await receive(comment(), "mention", mentionConfig());
+  const { event } = dispatch.mock.calls[0]![0];
+  expect(event).toMatchObject({ routedSessionId: session.id });
+  expect(event).not.toHaveProperty("startsThread");
+});
+
 test("the router still picks between several sessions of an issue", async () => {
   await linkedSession("one"); await linkedSession("two");
   expect(await receive(comment(), "several", linkedIssuesConfig())).toMatchObject({ kind: "accepted" });
