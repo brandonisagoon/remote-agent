@@ -291,6 +291,52 @@ describe("in Delta", () => {
     expect(runs()).toHaveLength(1);
   });
 
+  describe("with a template", () => {
+    const withTemplate = () => {
+      const issue = setup();
+      Object.assign(issue.config, { deltaTemplate: { thread: "template-thread", email: "me@example.com" } });
+      return issue;
+    };
+    const order = () => calls("").map(([group, command, target]) => `${group} ${command}${target?.endsWith("-thread") ? ` ${target}` : ""}`);
+
+    test("its agent is told the prompt and waits, then goes in the same thread", async () => {
+      const issue = withTemplate();
+      await issue.start("create_thread");
+      expect(await done(issue)).toMatchObject({ canStartAgent: true, agentStarted: false, apps: [{ url: "delta://thread/main-thread" }, {}] });
+      expect(calls("thread create --title")).toEqual(Array(2).fill([
+        "thread", "create", "--title=ART-1: Title of ART-1", expect.stringMatching(/^--prompt=Work on ART-1\n\nDon't start yet\./), "--from", "template-thread", "--start",
+      ]));
+      // Delta needs the first answer before the files, and the template goes back in the archive.
+      const made = order();
+      expect(made.slice(made.indexOf("thread stop template-thread"), made.indexOf("worktree attach") + 1)).toEqual([
+        "thread stop template-thread", "thread archive template-thread", "thread watch main-thread", "thread invite main-thread", "worktree create", "worktree attach",
+      ]);
+      expect(await instructions()).toEqual([]);
+
+      for (let i = 0; i < 2; i++) {
+        await issue.start("start_agent");
+        expect(await done(issue)).toMatchObject({ agentStarted: true, apps: [{ url: "delta://thread/main-thread" }, {}] });
+      }
+      expect((await instructions()).map(({ text }) => text)).toEqual(["Go ahead.\n\nWork on ART-1"]);
+      expect(calls("thread archive main-thread")).toEqual([]);
+    });
+
+    test("the background agent is told to go as soon as it's ready", async () => {
+      const issue = withTemplate();
+      await issue.start("start_agent");
+      await done(issue);
+      expect((await instructions()).map(({ text }) => text)).toEqual(["Go ahead.\n\nWork on ART-1"]);
+    });
+
+    test("a thread that wouldn't open elsewhere isn't kept", async () => {
+      const issue = withTemplate();
+      writeFileSync(path.join(delta(), "not-uploaded"), "");
+      await issue.start("create_thread");
+      expect((await eventually(issue.call, "failed")).opening.error).toContain("Delta didn't upload the thread");
+      expect(calls("thread archive main-thread")).toHaveLength(1);
+    });
+  });
+
   test("it's finished when nobody looks", async () => {
     const { start, config } = setup();
     await start("start_agent");

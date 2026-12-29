@@ -3,7 +3,7 @@
  * Stands in for the Delta CLI in delta-acp's tests, with the output shapes of delta 0.33.0.
  * FAKE_DELTA_DIR holds the thread's events; tests add to them as the agent or the Delta app would.
  */
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const directory = process.env.FAKE_DELTA_DIR!;
@@ -44,7 +44,18 @@ switch (command) {
     print({ operation: "attached" });
     break;
   case "thread create":
-    if (args.includes("--source")) {
+    if (args.includes("--start")) {
+      // As when the template's turn takes a moment to start.
+      if (!flag("template-running")) fail("invalid_invocation", "no agent turn of thread template-thread is running in this Delta app");
+      if (!flag("template-tried")) {
+        writeFileSync(path.join(directory, "template-tried"), "");
+        fail("invalid_invocation", "no agent turn of thread template-thread is running in this Delta app");
+      }
+      print({ operation: "created", thread_id: "main-thread", created: true });
+      emit({ type: "turn", state: "running", turn_id: "ready" });
+      emit({ type: "item", item: { id: "ready", kind: "agent_message", turn_id: "ready", created_at: 1, content: { text: "Ready." } } });
+      emit({ type: "turn", state: "idle", turn_id: null });
+    } else if (args.includes("--source")) {
       if (!existsSync(senderFile)) writeFileSync(senderFile, JSON.stringify({ next_sequence: 1, turn: null }));
       print({ operation: "created", thread_id: "sender-thread", created: true });
     } else {
@@ -52,6 +63,9 @@ switch (command) {
         .filter((call) => call[0] === "thread" && call[1] === "create" && !call.includes("--source")).length - 1;
       print({ operation: "created", thread_id: earlier ? `main-thread-${earlier + 1}` : "main-thread", created: true });
     }
+    break;
+  case "thread invite":
+    print({ operation: "invited", share_id: flag("not-uploaded") ? null : "thread_shared", results: [{ status: "failed", reason: "already_member" }] });
     break;
   case "thread archive":
     print({ operation: "archived" });
@@ -74,6 +88,11 @@ switch (command) {
     if (JSON.parse(readFileSync(senderFile, "utf8")).turn?.status !== "running") {
       fail("invalid_invocation", "no agent turn is running in thread sender-thread");
     }
+    if (args[2] === "template-thread") {
+      writeFileSync(path.join(directory, "template-running"), "");
+      print({ operation: "sent", message_id: crypto.randomUUID(), wake: { status: "answering", reason: "started_turn" } });
+      break;
+    }
     const id = `sent-${events().filter((event) => event.item?.id.startsWith("sent-")).length + 1}`;
     emit({
       type: "item",
@@ -87,6 +106,11 @@ switch (command) {
     break;
   }
   case "thread stop": {
+    if (args[2] === "template-thread") {
+      rmSync(path.join(directory, "template-running"), { force: true });
+      print({ operation: "stopped", stopped: true });
+      break;
+    }
     const running = events().filter((event) => event.type === "turn").at(-1)?.state === "running";
     if (running) emit({ type: "turn", state: "idle", turn_id: null });
     print({ operation: "stopped", stopped: running });

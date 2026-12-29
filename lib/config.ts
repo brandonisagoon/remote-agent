@@ -319,11 +319,18 @@ const AcpxSchema = z
 // Presence enables the provider in the UI; command (optional) overrides
 // the provider's default adapter.
 const ProviderSettingsSchema = z.object({ command: CommandSchema.optional() }).optional();
+const DeltaSettingsSchema = z
+  .object({
+    command: CommandSchema.optional(),
+    /** The thread that issue threads get their agent and computer from, and the email its owner signs in to Delta with. */
+    template: z.object({ thread: z.string().min(1), email: z.email() }).optional(),
+  })
+  .optional();
 const ProvidersSchema = z
   .object({
     codex: ProviderSettingsSchema,
     claude: ProviderSettingsSchema,
-    delta: ProviderSettingsSchema,
+    delta: DeltaSettingsSchema,
   } satisfies Record<ProviderId, z.ZodType>)
   .default({});
 
@@ -537,6 +544,8 @@ export interface ServerConfig {
   /** The ones the machine config turns on. */
   providerIds: readonly ProviderId[];
   acpxAgentCommands: Partial<Record<ProviderId, string[]>>;
+  /** Without it, issue threads have Delta's own agent. */
+  deltaTemplate?: { thread: string; email: string };
   webhookMaxAgeMs: number;
   deployScript: string;
   deployBranch: string;
@@ -791,6 +800,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
         return command ? [[id, [...command]]] : [];
       })),
     },
+    deltaTemplate: file.providers.delta?.template,
     webhookMaxAgeMs: firstWebhook?.webhookMaxAgeMs ?? 60_000,
     deployScript:
       file.machine.installation.script ??

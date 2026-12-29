@@ -1,6 +1,7 @@
 import { RequestError, type SessionUpdate, type StopReason } from "@agentclientprotocol/sdk";
 
-import { DeltaError, type DeltaCli, type DeltaEvent, type DeltaItem, type ProducerStatus, type SendResult } from "./delta-cli.ts";
+import { DeltaError, type DeltaCli, type DeltaEvent, type DeltaItem } from "./delta-cli.ts";
+import { createSender, sendMessage } from "./sender.ts";
 import type { SessionState, SessionStore } from "./session-store.ts";
 import { textUpdate, threadMessage, toolCall } from "./translate.ts";
 import { attachWorktrees, mountEnv } from "./worktrees.ts";
@@ -121,8 +122,10 @@ export class Session {
 
       this.muted = false;
       prompt.sending = "now";
+      const { delta } = this.options;
+      const { sessionId, threadId, senderThreadId } = this.state;
       this.update({ turnRunning: true, sentBefore: this.state.sentItemIds.length });
-      const { wake } = await this.send(text).catch((error) => {
+      const { wake } = await sendMessage(delta, { threadId: senderThreadId!, externalId: sessionId }, threadId!, text).catch((error) => {
         this.update({ turnRunning: false });
         throw error;
       });
@@ -221,38 +224,8 @@ export class Session {
       this.update({ worktreesAttached: true });
     }
     if (!this.state.senderThreadId) {
-      const senderThreadId = await delta.createThread(["--source", "delta-acp", "--external-id", sessionId], { organization });
+      const { threadId: senderThreadId } = await createSender(delta, sessionId, organization);
       this.update({ senderThreadId });
-    }
-  }
-
-  /**
-   * Delta only accepts messages from a thread whose agent is in the middle of a turn, so we record
-   * one in our own sender thread around each send. It never contains the message itself.
-   */
-  private async send(text: string): Promise<SendResult> {
-    const { delta } = this.options;
-    const { sessionId, threadId, senderThreadId: sender } = this.state;
-    const { producer } = await delta.run<{ producer: ProducerStatus }>([
-      "thread", "status", sender!, "--source", "delta-acp", "--external-id", sessionId,
-    ]);
-
-    let sequence = producer.next_sequence;
-    const record = (update: object, turnSequence?: number) => ({ schemaVersion: 1, sequence: sequence++, turnSequence, update });
-    const turnState = (state: "running" | "idle", turn: number) => record({ sessionUpdate: "state_update", state }, turn);
-
-    const records = [];
-    if (sequence === 1) records.push(record({ sessionUpdate: "session_info_update", title: "delta-acp message sender" }));
-    if (producer.turn?.status === "running") records.push(turnState("idle", producer.turn.sequence));
-    const turn = sequence;
-    records.push(turnState("running", turn));
-    await delta.append(sender!, sessionId, records);
-    try {
-      return await delta.run<SendResult>(["thread", "send", threadId!, "--from", sender!], { stdin: text });
-    } finally {
-      await delta.append(sender!, sessionId, [turnState("idle", turn)]).catch((error) => {
-        console.error("delta-acp: couldn't end the sender's turn; the next message will:", error);
-      });
     }
   }
 
