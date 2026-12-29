@@ -153,6 +153,8 @@ describe("a conversation", () => {
     for (const { args } of calls("thread create")) expect(args.slice(-4)).toEqual(["--organization", "org_mine", "--visibility", "private"]);
     expect(calls("thread send").map((call) => call.args)).toEqual(Array(2).fill(["thread", "send", "main-thread", "--from", "sender-thread"]));
     expect(calls("thread send").map((call) => call.stdin)).toEqual(["Fix the bug\nplease", "question 2"]);
+    // Only the sender leaves the sidebar.
+    expect(calls("thread archive").map((call) => call.args)).toEqual([["thread", "archive", "sender-thread"]]);
     expect(state()).toMatchObject({ threadId: "main-thread", senderThreadId: "sender-thread", sentItemIds: ["sent-1", "sent-2"], turnRunning: false });
   });
 

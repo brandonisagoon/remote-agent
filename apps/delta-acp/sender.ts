@@ -7,7 +7,10 @@ export interface Sender {
 
 /** Delta answers with the same thread each time it's given the same `externalId`. */
 export async function createSender(delta: DeltaCli, externalId: string, organization?: string): Promise<Sender> {
-  return { threadId: await delta.createThread(["--source", "delta-acp", "--external-id", externalId], { organization }), externalId };
+  const threadId = await delta.createThread(["--source", "delta-acp", "--external-id", externalId], { organization });
+  // Nobody reads it. It can still send, and that leaves it in the archive.
+  await delta.run(["thread", "archive", threadId]).catch((error) => console.error("delta-acp: couldn't archive the sender thread:", error));
+  return { threadId, externalId };
 }
 
 /**
