@@ -7,6 +7,7 @@ import { applyPragmas, createPrismaClient } from "./prisma.ts";
 import { createAcpxSessionRuntime } from "./transports/acpx/index.ts";
 import { AgentHosts } from "./transports/agent-host/hosts.ts";
 import { startAcpIpcServer } from "./acp/ipc-server.ts";
+import { SharedTurns } from "./acp/shared-turns.ts";
 import { acquireRuntimeOwnership } from "./services/sessions/runtime-owner.ts";
 import { createPlanCaptureInterceptor } from "./services/sessions/plan-capture.ts";
 import { startRuntimeEventProjection } from "./services/sessions/runtime-events/projection.ts";
@@ -42,8 +43,9 @@ const agentRuntime = createAcpxSessionRuntime(prisma, config, {
   host: agentHost,
   openTurns: agentHost?.openTurns,
 });
-const acpIpcServer = await startAcpIpcServer({ config, runtime: agentRuntime, prisma });
-const stopDeltaThreadWatchers = startDeltaThreadWatchers({ prisma, config, runtime: agentRuntime });
+const shared = new SharedTurns(prisma, agentRuntime);
+const acpIpcServer = await startAcpIpcServer({ config, runtime: agentRuntime, prisma, shared });
+const stopDeltaThreadWatchers = startDeltaThreadWatchers({ prisma, config, runtime: agentRuntime, shared });
 const stopInstructionDelivery = startInstructionDelivery(prisma, agentRuntime, config);
 // Drains the lifecycle journal into Linear (mirror state, checkpoint
 // comments) and prunes it; without this the journal grows unbounded.

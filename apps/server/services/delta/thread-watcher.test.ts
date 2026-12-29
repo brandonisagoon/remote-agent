@@ -7,6 +7,7 @@ import type { ServerConfig } from "../../../../lib/config.ts";
 import { testConfig } from "../../../../test-support/config.ts";
 import { createTestDatabase, type TestDatabase } from "../../../../test-support/db.ts";
 import type { AgentSessionRuntime } from "../../../../types/runtime/index.ts";
+import { SharedTurns, type SharedUpdate } from "../../acp/shared-turns.ts";
 import { createApp } from "../../app.ts";
 import { createAcpxSessionRuntime } from "../../transports/acpx/session-runtime.ts";
 import { startInstructionDelivery } from "../sessions/inbox.ts";
@@ -24,6 +25,8 @@ let db: TestDatabase;
 let config: ServerConfig;
 let runtime: AgentSessionRuntime;
 let stop: () => Promise<void>;
+/** What open clients are sent, by turn. */
+let shown: SharedUpdate[];
 let environment: Array<string | undefined>;
 let linear: { comments: Map<string, string>; down: boolean; mock: { mockRestore(): void } };
 
@@ -56,8 +59,11 @@ afterEach(async () => {
 
 function start() {
   runtime = createAcpxSessionRuntime(db.prisma, config);
+  const shared = new SharedTurns(db.prisma, runtime);
+  shown = [];
+  shared.subscribe((update) => shown.push(update));
   const stops = [
-    startDeltaThreadWatchers({ prisma: db.prisma, config, runtime }),
+    startDeltaThreadWatchers({ prisma: db.prisma, config, runtime, shared }),
     startInstructionDelivery(db.prisma, runtime, config),
     startRuntimeEventProjection({ prisma: db.prisma, config, runtime }),
   ];
@@ -110,6 +116,7 @@ const has = (id: string, wanted: string) => until(async () => (await status(id))
 const posted = (count: number) => until(() => linear.comments.size >= count, `${count} comments`);
 const commands = (name: string) => readFileSync(path.join(fake, "calls.jsonl"), "utf8").trim().split("\n")
   .map((line) => (JSON.parse(line).args as string[]).join(" ")).filter((args) => args.startsWith(name));
+const texts = () => shown.map(({ first, update }) => [first ? "asked" : "answered", "content" in update && update.content && "text" in update.content ? update.content.text : update.sessionUpdate]);
 /** Long enough for anything unwanted to have happened. */
 const quiet = () => Bun.sleep(2_500);
 
@@ -137,6 +144,29 @@ test("a turn from the Delta app is posted once, and a comment that arrives durin
   expect(await status(sessionId)).toBe("idle");
   const turns = await db.prisma.runtimeLifecycleEvent.findMany({ orderBy: { sequence: "asc" } });
   expect(turns.map(({ requestId, phase }) => [requestId.split(":")[0], phase])).toEqual([["delta-app", "started"], ["delta-app", "completed"], ["comment", "started"], ["comment", "completed"]]);
+}, LIMIT);
+
+test("open clients see a turn from the Delta app and one from a comment as they happen", async () => {
+  emit(item("old-user", "user_message", "old question"), item("old", "agent_message", "old answer", "old"));
+  await Bun.sleep(5);
+  const { sessionId } = await link();
+  typed("a", "Fix it");
+  await until(() => shown.length === 2, "the start of the turn");
+  expect(texts()).toEqual([["asked", "Fix it"], ["answered", "Looking…"]]);
+
+  emit(item("a-2", "agent_message", "Fix", "a"));
+  await until(() => shown.length === 3, "the next message");
+  emit({ type: "item.append", id: "a-2", text: "ed it." }, idle);
+  await has(sessionId, "idle");
+  expect(texts().slice(2).map(([, text]) => text).join("")).toBe("\n\nFixed it.");
+
+  shown.length = 0;
+  await runtime.enqueue({ sessionId, text: "a comment", requestId: "comment" });
+  await until(() => readFileSync(path.join(fake, "events.jsonl"), "utf8").includes('"sent-1"'), "the comment to be sent");
+  emit(running("b"), item("b-1", "agent_message", "Answer to the comment", "b"), idle);
+  await until(() => texts().some(([, text]) => text === "Answer to the comment"), "the comment's answer");
+  await quiet();
+  expect(texts().filter(([, text]) => !String(text).includes("_update"))).toEqual([["asked", "a comment"], ["answered", "Answer to the comment"]]);
 }, LIMIT);
 
 test("a restart during a turn from the Delta app posts its reply once", async () => {

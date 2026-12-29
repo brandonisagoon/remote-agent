@@ -32,6 +32,8 @@ export class ReconnectingServer implements acp.Agent {
   private followsTurns = false;
   /** By session. */
   private readonly prompts = new Map<string, OpenPrompt>();
+  /** The sessions the client has open. The server only sends turns from elsewhere for those. */
+  private readonly opened = new Map<string, acp.ResumeSessionRequest>();
   /** History being replayed, by session. It's passed on once complete, so that a retry can't show half of it twice. */
   private readonly loading = new Map<string, acp.SessionNotification[]>();
 
@@ -61,14 +63,25 @@ export class ReconnectingServer implements acp.Agent {
 
   authenticate(params: acp.AuthenticateRequest) { return this.request((connection) => connection.authenticate(params)); }
   listSessions(params: acp.ListSessionsRequest) { return this.request((connection) => connection.listSessions(params)); }
-  resumeSession(params: acp.ResumeSessionRequest) { return this.request((connection) => connection.resumeSession(params)); }
-  closeSession(params: acp.CloseSessionRequest) { return this.request((connection) => connection.closeSession(params)); }
   setSessionMode(params: acp.SetSessionModeRequest) { return this.request((connection) => connection.setSessionMode(params)); }
   setSessionConfigOption(params: acp.SetSessionConfigOptionRequest) { return this.request((connection) => connection.setSessionConfigOption(params)); }
 
-  newSession(params: acp.NewSessionRequest): Promise<acp.NewSessionResponse> {
+  async resumeSession(params: acp.ResumeSessionRequest): Promise<acp.ResumeSessionResponse> {
+    const response = await this.request((connection) => connection.resumeSession(params));
+    this.opened.set(params.sessionId, params);
+    return response;
+  }
+
+  closeSession(params: acp.CloseSessionRequest): Promise<acp.CloseSessionResponse> {
+    this.opened.delete(params.sessionId);
+    return this.request((connection) => connection.closeSession(params));
+  }
+
+  async newSession(params: acp.NewSessionRequest): Promise<acp.NewSessionResponse> {
     const _meta = { ...params._meta, remoteAgentRequestId: randomUUID() };
-    return this.request((connection) => connection.newSession({ ...params, _meta }));
+    const response = await this.request((connection) => connection.newSession({ ...params, _meta }));
+    this.opened.set(response.sessionId, { sessionId: response.sessionId, cwd: params.cwd, mcpServers: params.mcpServers });
+    return response;
   }
 
   async loadSession(params: acp.LoadSessionRequest): Promise<acp.LoadSessionResponse> {
@@ -77,6 +90,7 @@ export class ReconnectingServer implements acp.Agent {
         this.loading.set(params.sessionId, []);
         return connection.loadSession(params);
       });
+      this.opened.set(params.sessionId, { sessionId: params.sessionId, cwd: params.cwd, mcpServers: params.mcpServers });
       for (const update of this.loading.get(params.sessionId) ?? []) void this.pass(update).catch(() => undefined);
       return response;
     } finally { this.loading.delete(params.sessionId); }
@@ -157,6 +171,8 @@ export class ReconnectingServer implements acp.Agent {
         const connection = await this.open();
         if (this.initializeRequest) this.readCapabilities(await connection.initialize(this.initializeRequest));
         acpLog("reconnected");
+        // A session with a prompt is opened again by that.
+        for (const [id, session] of this.opened) if (!this.prompts.has(id)) void connection.resumeSession(session).catch(() => undefined);
         return this.use(connection);
       } catch {
         this.socket?.destroy();
@@ -197,7 +213,7 @@ export class ReconnectingServer implements acp.Agent {
 
   private pass(params: acp.SessionNotification): Promise<void> {
     const received = this.prompts.get(params.sessionId)?.received;
-    if (received) noteReceived(received, params.update, params._meta?.remoteAgentUpdateId);
+    if (received && !params._meta?.remoteAgentOtherTurn) noteReceived(received, params.update, params._meta?.remoteAgentUpdateId);
     return this.client.sessionUpdate(params);
   }
 

@@ -135,6 +135,19 @@ test("a request waits while the server restarts", async () => {
   expect(f.calls.map((call) => call.method)).toEqual(["initialize", "initialize", "mode"]);
 });
 
+test("open sessions are opened again after a restart, so they keep getting turns from elsewhere", async () => {
+  const f = await fixture();
+  await f.initialize();
+  await f.client.loadSession({ sessionId: "saved", cwd: "/workspace", mcpServers: [] });
+  await f.client.newSession({ cwd: "/workspace", mcpServers: [] });
+  await f.client.closeSession({ sessionId: "new-1" });
+  await f.stop();
+  await f.start();
+  while (!f.calls.some((call) => call.method === "resume")) await Bun.sleep(5);
+  await Bun.sleep(50);
+  expect(f.calls.filter((call) => call.method === "resume").map((call) => call.params)).toEqual([{ sessionId: "saved", cwd: "/workspace", mcpServers: [] }]);
+});
+
 test("history that a restart cut off is shown once", async () => {
   const f = await fixture();
   await f.initialize();
