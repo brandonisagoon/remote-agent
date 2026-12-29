@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ServerConfig, WorkflowConfig } from "../../../../../lib/config.ts";
+import { isAgentUser, type ServerConfig, type WorkflowConfig } from "../../../../../lib/config.ts";
 import { renderSkillToken } from "../../../../../lib/skills/compose.ts";
 import type { DispatchEvent, DispatchEventType } from "../../../../../types/dispatcher/index.ts";
 import { reactionEmojiTokens } from "../../../integrations/linear/webhooks/reaction/emoji.ts";
@@ -94,7 +94,7 @@ export function resolveLaunchIntent(input: {
     && matchesConditions(workflow.when, facts.fields);
   const reason = !matches ? `the trigger does not match workflow ${workflow.id}'s configured trigger`
     : !facts.actorId ? "the trigger event has no actor"
-      : facts.actorId === config.agentUserId ? "the trigger was made by the agent, not an owner"
+      : isAgentUser(config, facts.actorId) ? "the trigger was made by the agent, not an owner"
         : !isConfiguredOwner(config, config.repository.id, facts.actorId) ? "the actor is not a configured owner (linear.userId) in this repository's routing"
           : !occurredAt ? "the trigger has no original event time, so its order relative to issue instructions cannot be established"
             : time > (input.now ?? Date.now()) + CLOCK_SKEW_MS ? "the trigger's event time is in the future"
@@ -150,7 +150,7 @@ export function launchOrdering(config: ServerConfig, intent: LaunchIntent, issue
     descriptionRevision,
     commentsComplete: comments !== null,
     newerOwnerComments: !intent.authority.verified || !Number.isFinite(trigger) ? [] : (comments ?? []).filter((comment) =>
-      comment.user && comment.user.id !== config.agentUserId && isConfiguredOwner(config, config.repository.id, comment.user.id)
+      comment.user && !isAgentUser(config, comment.user.id) && isConfiguredOwner(config, config.repository.id, comment.user.id)
       && (after(comment.createdAt) || after(comment.updatedAt))),
   };
 }

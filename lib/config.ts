@@ -42,6 +42,8 @@ const RoutingConditionSchema = z.record(
   z.string().min(1),
   z.array(z.string().min(1)).min(1),
 );
+/** What only a mention may do. */
+const STARTS_ON_MENTION: string[] = ["start-thread", "start-issue"];
 /** Trigger -> conditions -> skill -> delivery. Skills are repo-owned
     skill-composer skillsets; remote-agent only matches events and runs the
     compose pipeline. */
@@ -56,7 +58,7 @@ const RepositoryWorkflowSchema = z.object({
     skillset: z.string(),
     flags: z.array(z.string().min(1)).default([]),
   }).default({ skillset: "", flags: [] }),
-  deliver: z.enum(["start-session", "message-session", "queue-session", "start-thread", "steer-session"]),
+  deliver: z.enum(["start-session", "message-session", "queue-session", "start-thread", "start-issue", "steer-session"]),
   /** Session provider; defaults to the machine's ACP provider. */
   providerId: ProviderIdSchema.optional(),
   model: z.string().min(1).optional(),
@@ -187,14 +189,14 @@ export const RepoConfigSchema = z.object({
   for (const [workflowId, workflow] of Object.entries(settings.workflows)) {
     const conversation = workflow.on.startsWith("comment.");
     const valid = conversation
-      ? workflow.skill.skillset === "" && workflow.skill.flags.length === 0 && (workflow.on === "comment.created" ? ["queue-session", "start-thread"].includes(workflow.deliver) : workflow.deliver === "steer-session")
+      ? workflow.skill.skillset === "" && workflow.skill.flags.length === 0 && (workflow.on === "comment.created" ? ["queue-session", ...STARTS_ON_MENTION].includes(workflow.deliver) : workflow.deliver === "steer-session")
       : workflow.skill.skillset.trim().length > 0 && ["start-session", "message-session"].includes(workflow.deliver);
-    if (!valid) context.addIssue({ code: "custom", path: ["workflows", workflowId], message: "Comment workflows deliver raw input using queue-session/start-thread/steer-session; issue workflows require a skill and start-session/message-session" });
+    if (!valid) context.addIssue({ code: "custom", path: ["workflows", workflowId], message: "Comment workflows deliver raw input using queue-session/start-thread/start-issue/steer-session; issue workflows require a skill and start-session/message-session" });
     if (workflow.on === "comment.reaction" && !workflow.when?.every((condition) => condition["reaction.emoji"]?.length)) {
       context.addIssue({ code: "custom", path: ["workflows", workflowId, "when"], message: "Steering requires an explicit reaction.emoji condition" });
     }
-    if (workflow.deliver === "start-thread" && !(settings.issues && workflow.when?.every((condition) => condition["comment.mentionsAgent"]?.join() === "true"))) {
-      context.addIssue({ code: "custom", path: ["workflows", workflowId, "when"], message: 'start-thread needs the issues commands, and "comment.mentionsAgent": ["true"] in every condition' });
+    if (STARTS_ON_MENTION.includes(workflow.deliver) && !(settings.issues && workflow.when?.every((condition) => condition["comment.mentions"]?.length))) {
+      context.addIssue({ code: "custom", path: ["workflows", workflowId, "when"], message: `${workflow.deliver} needs the issues commands, and an agent's name in "comment.mentions" in every condition` });
     }
     if (workflow.plan && workflow.deliver !== "start-session") {
       context.addIssue({ code: "custom", path: ["workflows", workflowId, "plan"], message: "plan capture requires deliver: start-session" });
@@ -286,8 +288,10 @@ const LinearConnectionSchema = z.object({
   name: z.string().min(1),
   apiKey: LinearCredentialSchema,
   agentUserId: z.string().min(1),
-  /** Read compatibility only; mentions no longer trigger delivery. */
+  /** What workflows call this app in `comment.mentions`. */
   agentHandle: z.string().min(1).optional(),
+  /** More apps that can be mentioned, by the name workflows call them. A name in Linear belongs to one app. */
+  agents: z.record(ConfigIdSchema, z.object({ apiKey: LinearCredentialSchema, agentUserId: z.string().min(1) }).strict()).default({}),
   /** Portable workspace identity (Linear workspace URL key). Committed
       repo configs reference this — never the machine-local connection id. */
   workspace: z.string().min(1).optional(),
@@ -441,7 +445,7 @@ export interface WorkflowConfig {
   on: "issue.state-changed" | "issue.reaction" | "comment.created" | "comment.reaction";
   when: Array<Record<string, string[]>> | null;
   skill: { skillset: string; flags: string[] };
-  deliver: "start-session" | "message-session" | "queue-session" | "start-thread" | "steer-session";
+  deliver: "start-session" | "message-session" | "queue-session" | "start-thread" | "start-issue" | "steer-session";
   providerId: ProviderId | null;
   model: string | null;
   plan: { captureToIssue: true; thenState: string | null } | null;
@@ -497,6 +501,8 @@ export interface LinearConnectionConfig {
   apiKey: LinearCredential;
   agentUserId: string;
   agentHandle: string | null;
+  /** The connection's other apps. */
+  agents: Readonly<Record<string, { apiKey: LinearCredential; agentUserId: string }>>;
   /** Portable workspace identity; committed repo configs key on it. */
   workspace: string | null;
   router: { providerId: RouterProviderId; model: string | null; timeoutMs: number };
@@ -711,6 +717,7 @@ export function readConfig(filePath: string = configFilePath()): ServerConfig {
       apiKey: connection.apiKey,
       agentUserId: connection.agentUserId,
       agentHandle: connection.agentHandle ?? null,
+      agents: connection.agents,
       workspace: connection.workspace ?? null,
       router: {
         providerId: connection.router.providerId,
@@ -942,3 +949,22 @@ export function scopeConfig(
     endOnState: config.endOnState,
   };
 }
+
+/** Whether a Linear user is one of the active connection's own apps. */
+export function isAgentUser(config: ServerConfig, userId: string | null | undefined): boolean {
+  const connection = getLinearConnection(config, config.activeConnectionId);
+  return Boolean(userId) && [config, connection, ...Object.values(connection.agents)].some(({ agentUserId }) => agentUserId === userId);
+}
+
+/** The app that `start-issue` workflows are for. It posts for the agents it starts. */
+export function asBuildAgent(config: ServerConfig): ServerConfig {
+  const names = Object.values(config.repository.workflows).filter(({ deliver }) => deliver === "start-issue")
+    .flatMap(({ when }) => when?.flatMap((condition) => condition["comment.mentions"] ?? []) ?? []);
+  const { agents } = getLinearConnection(config, config.activeConnectionId);
+  const name = names.find((candidate) => Object.hasOwn(agents, candidate));
+  return name ? { ...config, linearApiKey: agents[name]!.apiKey, agentUserId: agents[name]!.agentUserId, agentHandle: name } : config;
+}
+
+/** `config` with the app that posts for a session. One that works in the checkout itself was only asked to look into an issue. */
+export const asSessionAgent = (config: ServerConfig, session: { cwd: string }): ServerConfig =>
+  session.cwd === config.repository.root ? config : asBuildAgent(config);

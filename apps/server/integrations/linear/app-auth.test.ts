@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createLinearAppAuth } from "./app-auth.ts";
+import { createLinearAppAuth, keepAgentsMentionable } from "./app-auth.ts";
 import { linearGraphql } from "./client.ts";
 import { LinearCredentialSchema } from "../../../../lib/linear-auth.ts";
 
@@ -66,4 +66,16 @@ test("GraphQL renews once on 401, but never replays ambiguous mutations", async 
   expect(authorizations).toHaveLength(3);
   globalThis.fetch = (async () => { throw new Error("lost response"); }) as unknown as typeof fetch;
   await expect(linearGraphql(app, "mutation { test } ")).rejects.toThrow("lost response");
+});
+
+test("every further app of a connection gets a token at the start, so that it can be mentioned", async () => {
+  const granted: unknown[] = [];
+  const auth = createLinearAppAuth(async (_url, init) => {
+    granted.push((init.body as URLSearchParams).get("client_id"));
+    return Response.json({ access_token: "token", token_type: "Bearer", expires_in: 3600 });
+  });
+  const connection = { agents: { builder: { apiKey: { ...credential, clientId: "builder" }, agentUserId: "builds" } } };
+  keepAgentsMentionable({ connections: { one: connection } } as never, auth)();
+  await Bun.sleep(0);
+  expect(granted).toEqual(["builder"]);
 });

@@ -1,5 +1,5 @@
 import type { PrismaClient } from "../../../../../../generated/prisma/client.ts";
-import type { ServerConfig } from "../../../../../../lib/config.ts";
+import { isAgentUser, type ServerConfig } from "../../../../../../lib/config.ts";
 import type { AgentSessionRuntime } from "../../../../../../types/runtime/index.ts";
 import { bunCommandClient } from "../../../../transports/command/index.ts";
 import { DispatchEventType } from "../../../../../../types/dispatcher/index.ts";
@@ -53,7 +53,7 @@ export async function handleReactionWebhook(input: {
       reason: "not_create",
     };
   }
-  if (target === "comment" && authorId && authorId !== config.agentUserId) {
+  if (target === "comment" && authorId && !isAgentUser(config, authorId)) {
     const workflows = matchWorkflows({ config, on: "comment.reaction", fields: { "reaction.emoji": reactionEmojiTokens(data.emoji) } })
       .filter((workflow) => workflow.deliver === "steer-session");
     if (!workflows.length) return { kind: ReactionWebhookResultKind.Ignored, reason: "no_matching_workflow" };
@@ -107,7 +107,7 @@ export async function handleReactionWebhook(input: {
       reason: "comment_target",
     };
   }
-  if (authorId === config.agentUserId) {
+  if (isAgentUser(config, authorId)) {
     return {
       kind: ReactionWebhookResultKind.Ignored,
       reason: "self_authored",

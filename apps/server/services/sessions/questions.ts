@@ -1,6 +1,6 @@
 import type { LinearCredential } from "../../../../lib/linear-auth.ts";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
-import { scopeConfig, type ServerConfig } from "../../../../lib/config.ts";
+import { asSessionAgent, scopeConfig, type ServerConfig } from "../../../../lib/config.ts";
 import { createThreadedIssueComment, fetchIssueCommentIdentity } from "../../integrations/linear/comments.ts";
 import { getSourceIssueForUpdate } from "../../integrations/linear/session-store/source-issue/read.ts";
 import { assertTaskOpen } from "../tasks/task-state.ts";
@@ -22,7 +22,7 @@ export async function linkedSourceIssue(input: { prisma: PrismaClient; config: S
     runtimeSessionId: session.id, provider: "linear", resourceType: "issue-identifier", relationship: "handles", endedAt: null,
   } });
   if (!link) throw new NoLinkedSourceIssueError();
-  const config = scopeConfig(input.config, { repositoryId: session.repositoryId, connectionId: link.connectionId });
+  const config = asSessionAgent(scopeConfig(input.config, { repositoryId: session.repositoryId, connectionId: link.connectionId }), session);
   const issue = await getSourceIssueForUpdate(config, { id: link.externalId });
   if (!issue) throw new Error("Linked issue not found");
   return { session, link, config, issue };

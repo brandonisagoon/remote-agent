@@ -1,7 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { z } from "zod";
 import type { PrismaClient } from "../../../../generated/prisma/client.ts";
-import { getRepositoryConfig, type ServerConfig } from "../../../../lib/config.ts";
+import { getRepositoryConfig, isAgentUser, type ServerConfig } from "../../../../lib/config.ts";
 import { completionObservation } from "./completion-observation.ts";
 import type { LinearIssueWebhook } from "../../integrations/linear/webhook-types/issue.ts";
 
@@ -202,7 +202,7 @@ export async function recordOwnerMergeApproval(input: Context & {
   const { webhook, config } = input;
   const workflow = config.repository.workflows[input.workflowId];
   const actorId = webhook.actor?.id;
-  const subscribed = actorId && actorId !== config.agentUserId && config.webhooks[config.activeWebhookId]?.repositoryRouting[task.repositoryId]?.when
+  const subscribed = actorId && !isAgentUser(config, actorId) && config.webhooks[config.activeWebhookId]?.repositoryRouting[task.repositoryId]?.when
     ?.some((condition) => condition["linear.userId"]?.includes(actorId));
   if (!subscribed || webhook.data.state?.name !== "Merge" || input.currentIssueState !== "Merge" || !webhook.updatedFrom?.stateId || workflow?.on !== "issue.state-changed" || !workflow.when?.some((condition) => condition["issue.state"]?.includes("Merge"))) {
     throw new Error("Completion authority requires the subscribed owner's current configured Merge transition");

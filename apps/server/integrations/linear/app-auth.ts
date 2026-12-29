@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { ServerConfig } from "../../../../lib/config.ts";
 import type { LinearAppCredential, LinearCredential } from "../../../../lib/linear-auth.ts";
 
 const TokenSchema = z.object({
@@ -54,3 +55,15 @@ export function createLinearAppAuth(request: (url: string, init: RequestInit) =>
 }
 
 export const linearAppAuth = createLinearAppAuth();
+
+/** Linear only lets an app be mentioned once it has a token with that scope, and one that hasn't posted yet has none. */
+export function keepAgentsMentionable({ connections }: Pick<ServerConfig, "connections">, auth = linearAppAuth): () => void {
+  const renew = () => {
+    for (const { agents } of Object.values(connections)) for (const [name, { apiKey }] of Object.entries(agents)) {
+      auth.authorization(apiKey).catch((error: Error) => console.error(`${name} may not be mentionable: ${error.message}`));
+    }
+  };
+  renew();
+  const timer = setInterval(renew, 60 * 60_000);
+  return () => clearInterval(timer);
+}

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PrismaClient } from "../../../../../generated/prisma/client.ts";
-import { scopeConfig, type ServerConfig } from "../../../../../lib/config.ts";
+import { asSessionAgent, scopeConfig, type ServerConfig } from "../../../../../lib/config.ts";
 import type { AgentRuntimeLifecycleEvent, AgentSessionRuntime } from "../../../../../types/runtime/index.ts";
 import { createThreadedIssueComment, fetchIssueCommentIdentity, fetchPublicationCommentTimeline } from "../../../integrations/linear/comments.ts";
 import { getSourceIssueForUpdate } from "../../../integrations/linear/session-store/source-issue/read.ts";
@@ -57,7 +57,7 @@ export async function projectSourceCheckpoint(config: ServerConfig, prisma: Pris
   if (event.phase !== "failed" && !await prisma.runtimeEventCursor.count({ where: { runtimeSessionId: session.id, consumer: { startsWith: "task-publication:v1:" }, sourceCursor: { not: null } } })) {
     await remember(); return true;
   }
-  const source = link ? { session, link, config: scopeConfig(config, { repositoryId: session.repositoryId, connectionId: link.connectionId }), issue: null } : await issueUpdateSource({ prisma, config, sessionId: session.id });
+  const source = link ? { session, link, config: asSessionAgent(scopeConfig(config, { repositoryId: session.repositoryId, connectionId: link.connectionId }), session), issue: null } : await issueUpdateSource({ prisma, config, sessionId: session.id });
   const issue = source.issue ?? await delivery.issue(source.config, { id: source.link.externalId });
   if (!issue) throw new Error("Checkpoint source issue missing");
   const task = await prisma.remoteTask.findUnique({ where: { primarySessionId: session.id } });
