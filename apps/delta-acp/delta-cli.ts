@@ -83,6 +83,22 @@ export class DeltaCli {
     return JSON.parse(stdout) as T;
   }
 
+  /** The organization that new threads go to, unless one was chosen. */
+  async currentOrganization(): Promise<string> {
+    const { organizations } = await this.run<{ organizations: { id: string; current: boolean }[] }>(["org", "list"]);
+    const current = organizations.find((organization) => organization.current);
+    if (!current) throw new DeltaError("Delta has no organization selected. Choose one in the Delta app.", "organization_required");
+    return current.id;
+  }
+
+  /** Makes a thread that only its owner can open. Without an organization, Delta keeps it on this computer and its link opens nowhere else. */
+  async createThread(args: string[], { cwd, organization }: { cwd?: string; organization?: string } = {}): Promise<string> {
+    const { thread_id: threadId } = await this.run<{ thread_id: string }>(
+      ["thread", "create", ...args, "--organization", organization || await this.currentOrganization(), "--visibility", "private"], { cwd },
+    );
+    return threadId;
+  }
+
   /** Appends recording records, which answer with one JSON line each. */
   async append(thread: string, externalId: string, records: object[]): Promise<void> {
     const { exitCode, stdout, stderr } = await this.exec(

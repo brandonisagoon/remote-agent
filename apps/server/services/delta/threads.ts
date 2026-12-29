@@ -38,12 +38,17 @@ async function readSessionFile(config: Pick<ServerConfig, "installRoot">, acpSes
 export const deltaThreadLink = (threadId: string) =>
   ({ provider: "delta", connectionId: "local", resourceType: "thread", externalId: threadId, relationship: "runs" });
 
+/** An option that the config gives delta-acp. */
+function deltaOption(config: Pick<ServerConfig, "acpxAgentCommands">, name: string): string | undefined {
+  const command = config.acpxAgentCommands.delta ?? [];
+  const flag = command.indexOf(name);
+  return flag >= 0 ? command[flag + 1] : undefined;
+}
+
 /** The same CLI as delta-acp uses. */
 export function deltaCli(config: Pick<ServerConfig, "acpxAgentCommands">): DeltaCli {
-  const command = config.acpxAgentCommands.delta ?? [];
-  const flag = command.indexOf("--delta-cli");
   const { pathVariable, command: standard } = PROVIDERS.delta.cli;
-  return new DeltaCli((flag >= 0 && command[flag + 1]) || process.env[pathVariable!] || standard);
+  return new DeltaCli(deltaOption(config, "--delta-cli") || process.env[pathVariable!] || standard);
 }
 
 /** Makes a thread with the files in `cwd`, without starting its agent. `draft` waits in it as an unsent message. */
@@ -54,9 +59,9 @@ export async function createDeltaThread(
   const delta = deltaCli(config);
   await delta.checkReady();
   await mountEnv(cwd, deltaStateDir(config));
-  const { thread_id: threadId } = await delta.run<{ thread_id: string }>(
-    ["thread", "create", `--title=${title}`, ...(draft ? [`--prompt=${draft}`] : [])], { cwd },
-  );
+  const threadId = await delta.createThread([`--title=${title}`, ...(draft ? [`--prompt=${draft}`] : [])], {
+    cwd, organization: deltaOption(config, "--organization") || process.env.DELTA_ACP_ORGANIZATION,
+  });
   try {
     await attachWorktrees(delta, cwd, threadId);
   } catch (error) {
