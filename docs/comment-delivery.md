@@ -39,6 +39,16 @@ condition matcher and existing comment dispatcher/shared inbox. Steering require
 an explicit reaction condition and the configured owner acting on their own
 comment. Unicode and the listed standard shortcodes are interchangeable.
 
+A comment workflow's `when` can use `comment.action` (`create` or `update`),
+`comment.authorId`, `issue.identifier` and `issue.hasSession`. With
+`"issue.hasSession": ["true"]`, comments on issues that no open session works on
+are ignored without an explanation. If one session works on the issue, a comment
+goes straight to it; the semantic router only picks between several.
+
+Comments that were posted through an OAuth app, such as Linear's MCP, aren't
+delivered by a comment workflow or a registered thread. Agents post that way as
+their user, so they would be sent their own comments.
+
 No comment workflow or reaction mapping is added to an existing repository by
 default. Existing managed-owner and registered-thread continuations remain
 available. Existing issue workflows are unchanged. Legacy `agentHandle` values

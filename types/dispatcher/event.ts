@@ -19,8 +19,8 @@ export type DispatchEvent =
       type: typeof DispatchEventType.TrackerCommentReceived;
       webhook: TrackerCommentWebhook;
       sourceMessageId?: string;
-      /** Set when the comment's thread is registered to a session: delivery
-          bypasses the semantic router. */
+      /** Set when the comment's thread is registered to a session, or its issue
+          has just one: delivery bypasses the semantic router. */
       routedSessionId?: string;
       threadRelationship?: "thread" | "question";
     }
